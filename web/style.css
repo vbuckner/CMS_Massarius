@@ -125,6 +125,8 @@ table.list { width: 100%; border-collapse: collapse; background: var(--panel); b
 .add-tag { white-space: nowrap; }
 #t-add { margin-top: 10px; }
 
+.warn { max-width: 720px; margin-bottom: 12px; padding: 10px 14px; border: 1px solid #e0a100; border-left-width: 4px;
+  border-radius: 6px; background: #fff7e0; color: #5c4300; }
 .scan-form { display: flex; flex-direction: column; gap: 10px; max-width: 520px; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 14px; }
 fieldset { border: 1px solid var(--line); border-radius: 6px; }
 fieldset label { display: block; margin: 2px 0; }

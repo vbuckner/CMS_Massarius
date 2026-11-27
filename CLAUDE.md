@@ -20,6 +20,9 @@ CMS thoughts for Massarius: an email scanner that stores Outlook mail in a local
   Everything else is the standard library; the web page is plain HTML/CSS/JS with no CDN.
 - MySQL is the local MySQL80 service only (port 3306, started by hand). Never touch the billing databases
   (billing_ms, central_db, temp_import_db) or MariaDB.
+- Outlook COM only works between processes at the same level: the server must run from a NORMAL cmd. Started
+  from an administrator cmd (the user also uses one for `net start MySQL80`), every scan from the page fails with
+  -2147221021 "Operation unavailable" / -2146959355 "Server execution failed". diagnose.is_elevated() detects it.
 - Outlook is the logged-in classic Outlook through COM. Read only: never move, flag, mark read or change mail.
   (Opening an email from the page shows it in Outlook, which marks it read - that is the user's own click.)
 - Never open the credentials files (`C:\dev\credentials\mysql.json`, `anythingllm.json`). The code reads them.

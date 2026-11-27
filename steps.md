@@ -13,12 +13,13 @@ restrictions
 - Info for user
   - cd /d C:\Dev\GIT\CMS_Massarius
     python server.py
+    (in a NORMAL cmd, not 'Run as administrator' - from an admin cmd the scans cannot reach Outlook)
   - net start MySQL80
 
   - To reclassify/tag all emails -- note takes approx 2 hours, may be more (so plug in)
     - python scan.py --retag all --log logs/scan.log
 
-version: v 0.0.5
+version: v 0.0.6
 
 - ✓ info icon
   - ✓ ccs 
@@ -127,6 +128,10 @@ version: v 0.0.5
           - ✓ suggest action(s) to clear up
             - ✓ if mysql isnt runnging - suggest running
             - ✓ if outlook library is erroring, etc
+      - whilst running
+        - can the current place its running be held to be included in the error
+          - example. opening outlook -> breaks or opens , reads emails but llm fails... or writing to my_sql fails... so it can assist in fixing it
+          - reason > currently the scan is erroring
       - once complete, async refresh the combo list in the emails
       - status of the scan
         - running -> orange

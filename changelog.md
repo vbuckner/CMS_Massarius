@@ -2,6 +2,15 @@
 
 Newest first. One entry per version (the `version:` line in steps.md).
 
+## v 0.0.6 (2026-11-27)
+- Found why scans from the page failed with "Server execution failed": the server was started from an
+  administrator cmd, and Windows does not let an administrator program reach the normal, logged-in Outlook.
+  No credentials are involved; the scheduled task (normal level) was never affected.
+- The server now warns about this when it starts, the Scan tab shows a yellow warning, and the error in the log /
+  summary says exactly that with the fix: start `python server.py` from a normal cmd (only `net start MySQL80`
+  needs an administrator cmd). steps.md "Info for user" notes it too.
+- A catch-up scan of the last day was run from a normal shell.
+
 ## v 0.0.5 (2026-11-27)
 - Menu: Scan, Emails on the left; a cog button on the right opens **Settings**, which has its own sub menu
   (Tags for now - the tag editor moved there).

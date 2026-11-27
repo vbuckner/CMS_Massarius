@@ -5,8 +5,23 @@
 import traceback
 
 # Outlook / COM error codes (HRESULTs) seen when Outlook is closed, busy or missing
-COM_NOT_RUNNING = {-2147023174, -2147417848, -2147023170, -2147221021, -2147418111, -2147417846}
+COM_NOT_RUNNING = {-2147023174, -2147417848, -2147023170, -2147221021, -2147418111, -2147417846, -2146959355}
 COM_NOT_INSTALLED = {-2147221005, -2147221164}
+# "Operation unavailable" / "Server execution failed": what Windows says when an administrator process
+# tries to reach the normal (not administrator) Outlook - Windows keeps the two apart.
+COM_LEVEL_MISMATCH = {-2147221021, -2146959355}
+
+ADMIN_FIX = ("Close the cmd window the server runs in, open a NORMAL cmd (not 'Run as administrator') and start "
+             "python server.py there. Only 'net start MySQL80' needs an administrator cmd.")
+
+
+def is_elevated():
+    """True when this Python runs as administrator. It then cannot reach the normal, logged-in Outlook."""
+    try:
+        import ctypes
+        return bool(ctypes.windll.shell32.IsUserAnAdmin())
+    except Exception:
+        return False
 
 
 def _mysql_code(err):
@@ -42,7 +57,10 @@ def explain(err):
             fix = "Check that MySQL80 is running (net start MySQL80); see the details for the exact message."
     elif name == "com_error" or module.startswith("pywintypes") or "win32com" in low:
         hresult = getattr(err, "hresult", None) or (err.args[0] if getattr(err, "args", None) else None)
-        if hresult in COM_NOT_INSTALLED:
+        if hresult in COM_LEVEL_MISMATCH and is_elevated():
+            summary = "Python runs as administrator, Outlook does not - Windows blocks the connection"
+            fix = ADMIN_FIX
+        elif hresult in COM_NOT_INSTALLED:
             summary = "Classic Outlook could not be started from Python"
             fix = "Check that classic Outlook (not the 'new Outlook' app) is installed and opens normally."
         elif hresult in COM_NOT_RUNNING:

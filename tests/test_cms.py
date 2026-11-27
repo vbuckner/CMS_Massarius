@@ -147,6 +147,17 @@ class DiagnoseTests(unittest.TestCase):
         self.assertIn("pywin32", missing["fix"])
         box = diagnose.explain(LookupError("mailbox 'Nope' is not open in Outlook. Outlook has: A, B"))
         self.assertEqual(box["summary"], "mailbox 'Nope' is not open in Outlook")
+        import pywintypes
+        blocked = pywintypes.com_error(-2146959355, "Server execution failed", None, None)
+        real = diagnose.is_elevated
+        try:
+            diagnose.is_elevated = lambda: True
+            self.assertIn("administrator", diagnose.explain(blocked)["summary"])
+            self.assertIn("NORMAL cmd", diagnose.explain(blocked)["fix"])
+            diagnose.is_elevated = lambda: False
+            self.assertIn("closed, busy", diagnose.explain(blocked)["summary"])
+        finally:
+            diagnose.is_elevated = real
         info, lines = diagnose.log_block(ValueError("odd"), "test")
         self.assertEqual(lines[0], "!! ERROR: test: ValueError: odd")
         self.assertEqual((lines[2], lines[-1]), ("!! DETAILS >>>", "!! <<<"))

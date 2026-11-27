@@ -125,7 +125,8 @@ class Handler(BaseHTTPRequestHandler):
                 if parts[1:] == ["info"]:
                     return self.ok({"version": cms_db.version(), "mailboxes": settings["mailboxes"],
                                     "days": settings["days"], "accounts": cms_db.accounts(conn),
-                                    "tags": cms_db.list_tags(conn), "llmTagging": settings["llmTagging"]})
+                                    "tags": cms_db.list_tags(conn), "llmTagging": settings["llmTagging"],
+                                    "elevated": diagnose.is_elevated(), "adminFix": diagnose.ADMIN_FIX})
                 if parts[1:] == ["emails"]:
                     total, rows = cms_db.list_emails(conn, query.get("account", ""), query.get("tag", ""),
                                                      query.get("q", ""), min(int(query.get("limit", 200)), 1000),
@@ -233,6 +234,9 @@ def main():
     port = int(os.environ.get("CMS_PORT") or settings["port"])     # CMS_PORT: a second copy, e.g. on the test data
     server = ThreadingHTTPServer(("127.0.0.1", port), Handler)
     print(f"CMS Massarius {cms_db.version()} on http://127.0.0.1:{port}  (Ctrl+C to stop)")
+    if diagnose.is_elevated():
+        print("\nWARNING: this cmd runs as administrator, so scans started from the page cannot reach Outlook.\n"
+              + diagnose.ADMIN_FIX + "\n")
     try:
         server.serve_forever()
     except KeyboardInterrupt:

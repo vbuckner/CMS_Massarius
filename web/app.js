@@ -69,6 +69,10 @@ async function loadInfo() {
   state.info = info;
   state.tags = info.tags;
   $("#version").textContent = info.version;
+  const warn = $("#s-warn");                     // server started from an administrator cmd: Outlook is out of reach
+  warn.hidden = !info.elevated;
+  if (info.elevated) warn.replaceChildren(el("strong", {}, "Scans from this page cannot reach Outlook: "),
+    "the server was started from an administrator cmd. ", info.adminFix);
   const acc = $("#f-account"), keepAcc = acc.value;
   acc.replaceChildren(el("option", { value: "" }, "All accounts"),
     ...info.accounts.map((a) => el("option", { value: a.account }, `${a.account} (${a.emails})`)));
