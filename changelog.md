@@ -2,6 +2,28 @@
 
 Newest first. One entry per version (the `version:` line in steps.md).
 
+## v 0.0.8 (2026-11-30)
+- Outlook answering "You are not connected" (offline: no network / VPN, or Work Offline on) now gets its own
+  message and fix instead of the general Outlook one.
+- 30 Nov: the 09:22 scheduled scan stopped because MySQL80 was not running after the weekend; Outlook itself was
+  fine. A 4-day catch-up scan was run (42 new emails, tagged by rules only - AnythingLLM was not open yet).
+
+## v 0.0.7 (2026-11-27)
+- The Scan tab opens first.
+- Status circle next to "Log" (a lit sphere, light spot at 75% / 75%): grey = no run yet, orange = running,
+  green = last run passed, red = it failed (hover for when / why). It follows the latest run in scan_info,
+  so scheduled runs show too; a "running" run older than 3 hours counts as failed (never finished).
+- The page checks every 15 s: when a run starts or ends (also a scheduled one) the summary list on the Emails tab,
+  the counts and the list refresh by themselves. It only jumps to the Emails tab when you are on the Scan tab.
+- Every run keeps track of the step it is on (connecting to MySQL, opening Outlook, opening mailbox X, reading
+  X: folder, saving X to MySQL, asking AnythingLLM about email n of m, saving tags, writing the summary);
+  errors say "while <step>" in the log and in the scan summary.
+- New "Clear tags & tag again" (Scan tab, Tagging box): for the ticked mailboxes and Days back, removes the scan's
+  tags (and with the tick-box your own kept / added / rejected ones too) and tags the emails again with the
+  current rules and descriptions. Asks first with the counts. `python scan.py --retag range --days 7 [--clear-mine]`.
+- "Tag untagged emails" is now "Tag waiting emails" with the number waiting, and both tagging buttons explain
+  themselves on the page (and in steps.md).
+
 ## v 0.0.6 (2026-11-27)
 - Found why scans from the page failed with "Server execution failed": the server was started from an
   administrator cmd, and Windows does not let an administrator program reach the normal, logged-in Outlook.

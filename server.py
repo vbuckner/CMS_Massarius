@@ -9,8 +9,10 @@ Standard library only (plus the MySQL driver and pywin32 the other modules need)
   POST /api/emails/<id>/retag    tag this email again on the next tagging run
   GET  /api/tags                 lookup_tags with counts;  POST /api/tags  add or change one
   POST /api/scan                 {"mailboxes": [...], "days": n, "tag": true}  starts scan.py
-  GET  /api/scan                 is a scan running + the end of logs/scan.log
-  POST /api/tag-now              runs the tagging only (scan.py with no mailboxes)
+  GET  /api/scan?since=n         is a scan running, the log after byte n, the latest run (status circle)
+  POST /api/tag-now              tags the emails still waiting to be tagged (no Outlook)
+  GET  /api/retag-range?mailboxes=["a","b"]&days=7&mine=0   how many emails / tags "Clear tags & tag again" touches
+  POST /api/retag-range          {"mailboxes": [...], "days": n, "clearMine": false}  clear those tags, tag again
   GET  /api/scans?days=14        the scans of the last 14 days (scan_info)
   GET  /api/scans/<id>           one scan with its summary rows (scan_details)
   GET  /open/<id>                opens that email in Outlook (a link you can use anywhere on this PC)
@@ -118,7 +120,17 @@ class Handler(BaseHTTPRequestHandler):
             settings = cms_db.read_settings()
             if parts[1:] == ["scan"]:
                 lines, size = log_tail(int(query.get("since", 0) or 0))
-                return self.ok({"running": scan_running(), "log": lines, "size": size})
+                reply = {"running": scan_running(), "log": lines, "size": size, "last": None, "dbError": ""}
+                try:                                   # the latest run (also scheduled ones) for the status circle
+                    conn = cms_db.connect(settings)
+                    try:
+                        cms_db.ensure_tables(conn)
+                        reply["last"] = cms_db.last_scan(conn)
+                    finally:
+                        conn.close()
+                except Exception as err:
+                    reply["dbError"] = diagnose.explain(err)["summary"]
+                return self.ok(reply)
             conn = cms_db.connect(settings)
             try:
                 cms_db.ensure_tables(conn)
@@ -126,7 +138,12 @@ class Handler(BaseHTTPRequestHandler):
                     return self.ok({"version": cms_db.version(), "mailboxes": settings["mailboxes"],
                                     "days": settings["days"], "accounts": cms_db.accounts(conn),
                                     "tags": cms_db.list_tags(conn), "llmTagging": settings["llmTagging"],
-                                    "elevated": diagnose.is_elevated(), "adminFix": diagnose.ADMIN_FIX})
+                                    "elevated": diagnose.is_elevated(), "adminFix": diagnose.ADMIN_FIX,
+                                    "waiting": cms_db.waiting_count(conn)})
+                if parts[1:] == ["retag-range"]:           # how much 'Clear tags & tag again' would touch
+                    boxes = json.loads(query.get("mailboxes") or "[]")   # a JSON list: names contain "|"
+                    emails, tags = cms_db.count_range(conn, boxes, int(query.get("days", 1)), query.get("mine") == "1")
+                    return self.ok({"emails": emails, "tags": tags})
                 if parts[1:] == ["emails"]:
                     total, rows = cms_db.list_emails(conn, query.get("account", ""), query.get("tag", ""),
                                                      query.get("q", ""), min(int(query.get("limit", 200)), 1000),
@@ -206,6 +223,21 @@ class Handler(BaseHTTPRequestHandler):
                 return self.ok({"started": True})
             if parts[1:] == ["tag-now"]:
                 start_scan(["--tag-only"])
+                return self.ok({"started": True})
+            if parts[1:] == ["retag-range"]:               # 'Clear tags & tag again' for the ticked mailboxes / days
+                settings = cms_db.read_settings()
+                boxes = data.get("mailboxes") or []
+                if not boxes or any(b not in settings["mailboxes"] for b in boxes):
+                    return self.fail(400, "pick at least one mailbox from settings.json")
+                days = int(data.get("days") or 1)
+                if not 1 <= days <= 365:
+                    return self.fail(400, "days must be 1 to 365")
+                args = ["--retag", "range", "--days", str(days)]
+                for b in boxes:
+                    args += ["--mailbox", b]
+                if data.get("clearMine"):
+                    args.append("--clear-mine")
+                start_scan(args)
                 return self.ok({"started": True})
             conn = cms_db.connect()
             try:

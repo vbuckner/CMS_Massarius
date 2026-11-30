@@ -136,6 +136,31 @@ class CmsTests(unittest.TestCase):
         cms_db.finish_scan_info(self.conn, later, "ok")
 
 
+    def test_7_clear_and_retag_range(self):
+        now = datetime.now().replace(microsecond=0)
+        rows = [fake(30, account="Range | Box", received_at=now - timedelta(days=1), from_email="x@massarius.com"),
+                fake(31, account="Range | Box", received_at=now - timedelta(days=20), from_email="y@massarius.com")]
+        cms_db.save_emails(self.conn, rows)
+        tagger.tag_new_emails(self.conn, self.settings, say=lambda _t: None)
+        cur = self.conn.cursor()
+        cur.execute("SELECT id FROM emails WHERE message_id = '<fake-30@example.test>'")
+        recent = cur.fetchone()[0]
+        tag_id = {t["tag"]: t["id"] for t in cms_db.list_tags(self.conn)}
+        cms_db.set_tag(self.conn, recent, tag_id["client"], "add")            # one of "your own"
+        self.assertEqual(cms_db.count_range(self.conn, ["Range | Box"], 7), (1, 1))          # only the auto tag
+        self.assertEqual(cms_db.count_range(self.conn, ["Range | Box"], 7, True), (1, 2))
+        self.assertEqual(cms_db.queue_retag_range(self.conn, ["Range | Box"], 7), 1)        # the 20-day-old one is left
+        self.assertEqual({t["tag"]: t["status"] for t in cms_db.get_email(self.conn, recent)["tags"]}, {"client": "manual"})
+        self.assertEqual([e["id"] for e in cms_db.emails_to_tag(self.conn)], [recent])
+        tagger.tag_new_emails(self.conn, self.settings, say=lambda _t: None)
+        self.assertEqual({t["tag"]: t["status"] for t in cms_db.get_email(self.conn, recent)["tags"]},
+                         {"client": "manual", "internal": "auto"})
+        cms_db.queue_retag_range(self.conn, ["Range | Box"], 7, clear_mine=True)
+        self.assertEqual(cms_db.get_email(self.conn, recent)["tags"], [])
+        tagger.tag_new_emails(self.conn, self.settings, say=lambda _t: None)
+        self.assertEqual(cms_db.waiting_count(self.conn), 0)
+
+
 class DiagnoseTests(unittest.TestCase):
     def test_explanations(self):
         import MySQLdb
@@ -158,6 +183,10 @@ class DiagnoseTests(unittest.TestCase):
             self.assertIn("closed, busy", diagnose.explain(blocked)["summary"])
         finally:
             diagnose.is_elevated = real
+        offline = pywintypes.com_error(-2147352567, "Exception occurred.", (4096, "Microsoft Outlook",
+                                       "Cannot complete the operation. You are not connected.", None, 0, -2147352567), None)
+        self.assertIn("offline", diagnose.explain(offline)["summary"])
+        self.assertIn("Work Offline", diagnose.explain(offline)["fix"])
         info, lines = diagnose.log_block(ValueError("odd"), "test")
         self.assertEqual(lines[0], "!! ERROR: test: ValueError: odd")
         self.assertEqual((lines[2], lines[-1]), ("!! DETAILS >>>", "!! <<<"))

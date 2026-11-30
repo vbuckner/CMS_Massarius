@@ -146,6 +146,20 @@ fieldset label { display: block; margin: 2px 0; }
 .log details summary { cursor: pointer; color: #ff8a80; font-size: 12px; font-weight: 400; display: list-item; margin: 0; }
 .log details pre { margin: 4px 0 0; padding: 6px 8px; background: #2a1f24; border-left: 3px solid #ff8a80; white-space: pre-wrap; font: inherit; }
 
+/* status circle next to "Log": a lit sphere (light spot at 75% / 75%), grey until there is a run */
+.status-dot {
+  display: inline-block; width: 16px; height: 16px; border-radius: 50%; border: 1px solid rgba(0,0,0,.25);
+  --dot: #9aa1ad; --dot-light: #e3e6ea;
+  background: radial-gradient(circle at 75% 75%, var(--dot-light) 0, var(--dot) 55%, color-mix(in srgb, var(--dot) 70%, #000) 100%);
+}
+.status-dot.running { --dot: #f28c18; --dot-light: #ffd8a8; }
+.status-dot.ok      { --dot: #2e9e4f; --dot-light: #b9efc8; }
+.status-dot.failed  { --dot: #d32f2f; --dot-light: #ffc1c1; }
+.tag-tools { display: flex; flex-direction: column; gap: 10px; }
+.tag-tools .tool p { margin: 4px 0 0; font-size: 12px; }
+.tag-tools label.inline { margin-left: 8px; font-size: 13px; }
+.count { display: inline-block; min-width: 18px; padding: 0 6px; border-radius: 9px; background: #eef2f7; font-size: 12px; }
+
 /* scanning: little balls circling, cycling through the rainbow */
 .rainbow-spinner { position: relative; display: inline-block; width: 22px; height: 22px; animation: spin 1.1s linear infinite; }
 .rainbow-spinner[hidden] { display: none; }

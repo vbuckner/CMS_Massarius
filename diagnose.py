@@ -57,7 +57,11 @@ def explain(err):
             fix = "Check that MySQL80 is running (net start MySQL80); see the details for the exact message."
     elif name == "com_error" or module.startswith("pywintypes") or "win32com" in low:
         hresult = getattr(err, "hresult", None) or (err.args[0] if getattr(err, "args", None) else None)
-        if hresult in COM_LEVEL_MISMATCH and is_elevated():
+        if "not connected" in low:
+            summary = "Outlook is offline: it is not connected to the mail server"
+            fix = ("Check the internet / VPN connection, and in Outlook make sure Send / Receive > Work Offline is "
+                   "switched off (the bottom bar should say 'Connected'), then scan again.")
+        elif hresult in COM_LEVEL_MISMATCH and is_elevated():
             summary = "Python runs as administrator, Outlook does not - Windows blocks the connection"
             fix = ADMIN_FIX
         elif hresult in COM_NOT_INSTALLED:

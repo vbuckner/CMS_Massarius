@@ -19,8 +19,8 @@
 
 <!-- The tabs only show / hide these sections: nothing is reloaded, so unsaved edits stay when you switch. -->
 <nav class="tabs">
-  <button data-tab="scan">Scan</button>
-  <button data-tab="emails" class="active">Emails</button>
+  <button data-tab="scan" class="active">Scan</button>
+  <button data-tab="emails">Emails</button>
   <button data-tab="settings" class="cog" title="Settings" aria-label="Settings">
     <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path fill="currentColor" d="M19.43 12.98c.04-.32.07-.64.07-.98s-.03-.66-.07-.98l2.11-1.65a.5.5 0 0 0 .12-.64l-2-3.46a.5.5 0 0 0-.61-.22l-2.49 1a7.3 7.3 0 0 0-1.69-.98l-.38-2.65A.49.49 0 0 0 14 2h-4a.49.49 0 0 0-.49.42l-.38 2.65c-.61.25-1.17.59-1.69.98l-2.49-1a.5.5 0 0 0-.61.22l-2 3.46a.49.49 0 0 0 .12.64l2.11 1.65c-.04.32-.07.65-.07.98s.03.66.07.98l-2.11 1.65a.5.5 0 0 0-.12.64l2 3.46c.12.22.39.3.61.22l2.49-1c.52.4 1.08.73 1.69.98l.38 2.65c.03.24.24.42.49.42h4c.25 0 .46-.18.49-.42l.38-2.65c.61-.25 1.17-.59 1.69-.98l2.49 1c.23.09.49 0 .61-.22l2-3.46a.5.5 0 0 0-.12-.64l-2.11-1.65zM12 15.5A3.5 3.5 0 1 1 12 8.5a3.5 3.5 0 0 1 0 7z"/></svg>
   </button>
@@ -48,7 +48,7 @@
   </section>
 
   <!-- Scan -->
-  <section id="tab-scan" class="tab" hidden>
+  <section id="tab-scan" class="tab">
     <div id="s-warn" class="warn" hidden></div>
     <div class="scan-form">
       <fieldset><legend>Mailboxes</legend><div id="s-boxes"></div></fieldset>
@@ -56,13 +56,28 @@
       <label><input id="s-tag" type="checkbox" checked> Tag the new emails</label>
       <div class="buttons">
         <button id="s-run" class="primary">Scan now</button>
-        <button id="s-tagnow" title="Tags every email that has no tags yet, without reading Outlook">Tag untagged emails</button>
       </div>
       <p class="muted">The scheduled task also scans every day (scripts/schedule_scan.ps1). Emails already stored are refreshed,
         and tags you set or rejected are kept. Each run's summary is on the Emails tab.</p>
+
+      <fieldset class="tag-tools"><legend>Tagging (no Outlook needed)</legend>
+        <div class="tool">
+          <button id="s-tagnow">Tag waiting emails <span id="s-waiting" class="count"></span></button>
+          <p class="muted">Tags only the emails that are <b>waiting</b> for tags: ones you sent back with "Tag again",
+            or that were scanned with "Tag the new emails" unticked. Emails that already have tags are not touched.</p>
+        </div>
+        <div class="tool">
+          <button id="s-retag">Clear tags &amp; tag again</button>
+          <label class="inline"><input id="s-mine" type="checkbox"> also clear my own tags (kept / added / rejected)</label>
+          <p class="muted">For the ticked mailboxes and the <b>Days back</b> above: removes the tags and tags those emails again
+            with the current rules and tag descriptions (AnythingLLM ~5 s per email). Tags are <b>not</b> recalculated
+            on their own: only new emails get tags, so use this after changing the rules or descriptions in Settings.</p>
+        </div>
+      </fieldset>
     </div>
     <details id="s-logbox" class="logbox" open>
       <summary>Log
+        <span id="s-status" class="status-dot" title="No run yet"></span>
         <span id="s-spinner" class="rainbow-spinner" hidden title="Scanning...">
           <i></i><i></i><i></i><i></i><i></i><i></i><i></i>
         </span>
@@ -76,7 +91,7 @@
   </section>
 
   <!-- Emails -->
-  <section id="tab-emails" class="tab">
+  <section id="tab-emails" class="tab" hidden>
     <div class="summary-box">
       <div class="summary-head">
         <h3>Scan summary</h3>

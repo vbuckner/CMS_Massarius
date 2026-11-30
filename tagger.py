@@ -115,10 +115,12 @@ def llm_tags(llm, email, tags, body_chars):
 
 # ---------------------------------------------------------------- run
 
-def tag_new_emails(conn, settings, say=print):
+def tag_new_emails(conn, settings, say=print, step=None):
     """Tags every email that has not been tagged yet (new ones, or ones sent back with 'tag again').
     Returns a summary: {"tagged", "per_tag": {tag: n}, "important": [(email_id, why)], "llm_used", "llm_errors"}."""
     summary = {"tagged": 0, "per_tag": {}, "important": [], "llm_used": False, "llm_errors": 0}
+    step = step or (lambda _text: None)
+    step("reading the tag list and the emails to tag from MySQL")
     tags = cms_db.active_tags(conn)
     tag_names = {t["id"]: t["tag"] for t in tags}
     emails = cms_db.emails_to_tag(conn)
@@ -128,6 +130,7 @@ def tag_new_emails(conn, settings, say=print):
     llm = None
     if settings.get("llmTagging"):
         try:
+            step("connecting to AnythingLLM")
             llm = AnythingLLM(settings)
             llm.check()
         except FileNotFoundError:
@@ -142,10 +145,12 @@ def tag_new_emails(conn, settings, say=print):
     for n, email in enumerate(emails, 1):
         if llm is not None and n % 25 == 0:
             say(f"tagging: {n} of {len(emails)} done")
+        step(f"tagging email {n} of {len(emails)} with the rules")
         proposals = rule_tags(email, tags)
         important, why = None, ""
         if llm is not None:
             try:
+                step(f"asking AnythingLLM about email {n} of {len(emails)}")
                 ruled = {p[0] for p in proposals}
                 found, important, why = llm_tags(llm, email, tags, settings.get("llmBodyChars", 2000))
                 extra = [p for p in found if p[0] not in ruled]
@@ -154,6 +159,7 @@ def tag_new_emails(conn, settings, say=print):
             except Exception:
                 summary["llm_errors"] += 1
         counts["rules"] += sum(1 for p in proposals if p[1] == "rules")
+        step(f"saving the tags of email {n} of {len(emails)} to MySQL")
         cms_db.save_auto_tags(conn, email["id"], proposals, important, why)
         summary["tagged"] += 1
         for tag_id, _source, _reason in proposals:

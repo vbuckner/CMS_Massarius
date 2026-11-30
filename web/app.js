@@ -69,6 +69,7 @@ async function loadInfo() {
   state.info = info;
   state.tags = info.tags;
   $("#version").textContent = info.version;
+  $("#s-waiting").textContent = info.waiting ? String(info.waiting) : "";
   const warn = $("#s-warn");                     // server started from an administrator cmd: Outlook is out of reach
   warn.hidden = !info.elevated;
   if (info.elevated) warn.replaceChildren(el("strong", {}, "Scans from this page cannot reach Outlook: "),
@@ -294,28 +295,55 @@ function renderLog(lines) {
   box.scrollTop = box.scrollHeight;
 }
 
+// Status circle next to "Log": grey = no run yet, orange = running, green = last run passed, red = it failed.
+// It follows the latest run in scan_info, so scheduled runs show too. A run still "running" after 3 hours
+// never finished (e.g. the PC went to sleep) and counts as failed.
+function runState(s) {
+  const last = s.last;
+  if (s.running) return { cls: "running", title: "Scanning..." };
+  if (!last) return { cls: "", title: s.dbError ? "MySQL: " + s.dbError : "No run yet" };
+  const when = `${short(last.started_at)} (${last.source}, ${last.mode})`;
+  if (last.status === "running") {
+    const age = (Date.now() - new Date(String(last.started_at).replace(" ", "T"))) / 3600000;
+    if (age < 3) return { cls: "running", title: `Running since ${when}` };
+    return { cls: "failed", title: `The run of ${when} never finished` };
+  }
+  if (last.status === "ok") return { cls: "ok", title: `Last run passed: ${when}` };
+  return { cls: "failed", title: `Last run failed: ${when}${last.message ? " - " + last.message : ""}` };
+}
+
 let pollTimer = null;
 async function pollScan() {
   clearTimeout(pollTimer);
   const s = await api("/api/scan?since=" + Number(store.get("logSince", 0))).catch(() => null);
-  if (!s) return;
+  if (!s) { pollTimer = setTimeout(pollScan, 15000); return; }
   state.logSize = s.size;
   renderLog(s.log);
-  $("#s-spinner").hidden = !s.running;
-  $("#s-state").textContent = s.running ? "scanning..." : "";
-  $("#s-run").disabled = $("#s-tagnow").disabled = s.running;
-  if (s.running) pollTimer = setTimeout(pollScan, 1500);
-  else if (state.wasRunning) scanFinished();
-  state.wasRunning = s.running;
+  const run = runState(s);
+  const dot = $("#s-status");
+  dot.className = "status-dot " + run.cls;
+  dot.title = run.title;
+  const running = run.cls === "running";
+  $("#s-spinner").hidden = !running;
+  $("#s-state").textContent = running ? "scanning..." : "";
+  $("#s-run").disabled = $("#s-tagnow").disabled = $("#s-retag").disabled = s.running;
+  // a new or finished run (also a scheduled one): refresh the summary list and the counts
+  const key = s.last ? `${s.last.id}:${s.last.status}` : "";
+  if (state.lastKey !== undefined && key !== state.lastKey) { loadScans(); loadInfo(); if (state.emailsShown) loadEmails(); }
+  state.lastKey = key;
+  if (!running && state.wasRunning) scanFinished();
+  state.wasRunning = running;
+  pollTimer = setTimeout(pollScan, running ? 1500 : 15000);
 }
 
 async function scanFinished() {
-  loadInfo();
-  if (state.emailsShown) loadEmails();
+  if (document.querySelector(".tabs .active").dataset.tab !== "scan") return;   // only jump when you are watching it
   await showTab("emails");                       // jump to the Emails tab and show this run's summary
   const first = $("#sum-pick").options[1];
   if (first) { $("#sum-pick").value = first.value; $("#sum-pick").dispatchEvent(new Event("change")); }
 }
+
+function tickedMailboxes() { return [...document.querySelectorAll("#s-boxes input:checked")].map((i) => i.value); }
 
 $("#s-clear").addEventListener("click", (e) => {
   e.preventDefault();                            // the button sits in the log's fold-out header
@@ -323,13 +351,28 @@ $("#s-clear").addEventListener("click", (e) => {
   $("#s-log").replaceChildren();
 });
 $("#s-run").addEventListener("click", async () => {
-  const mailboxes = [...document.querySelectorAll("#s-boxes input:checked")].map((i) => i.value);
-  try { await api("/api/scan", { mailboxes, days: Number($("#s-days").value), tag: $("#s-tag").checked }); pollScan(); }
+  try { await api("/api/scan", { mailboxes: tickedMailboxes(), days: Number($("#s-days").value), tag: $("#s-tag").checked }); pollScan(); }
   catch (err) { showError(err); }
 });
 $("#s-tagnow").addEventListener("click", async () => {
   try { await api("/api/tag-now", {}); pollScan(); } catch (err) { showError(err); }
 });
+$("#s-retag").addEventListener("click", async () => {
+  const mailboxes = tickedMailboxes(), days = Number($("#s-days").value), clearMine = $("#s-mine").checked;
+  try {
+    const q = new URLSearchParams({ mailboxes: JSON.stringify(mailboxes), days, mine: clearMine ? 1 : 0 });
+    const c = await api("/api/retag-range?" + q);
+    if (!c.emails) { alert(`No emails received in the last ${days} day(s) in the ticked mailboxes.`); return; }
+    const minutes = Math.max(1, Math.round(c.emails * 6 / 60));
+    const msg = `Clear ${c.tags} tag(s) from ${c.emails} email(s) received in the last ${days} day(s) ` +
+      `(${mailboxes.length} mailbox(es)) and tag them again?\n\n` +
+      (clearMine ? "Your own kept / added / rejected tags are cleared too.\n" : "Your own kept / added / rejected tags stay.\n") +
+      `With AnythingLLM this takes about ${minutes} minute(s).`;
+    if (!confirm(msg)) return;
+    await api("/api/retag-range", { mailboxes, days, clearMine });
+    pollScan();
+  } catch (err) { showError(err); }
+});
 
-// ------------------------------------------------ start
-loadInfo().then(loadScans).catch((err) => { $("#e-count").textContent = err.message; });
+// ------------------------------------------------ start (the Scan tab opens first)
+loadInfo().then(() => { pollScan(); loadScans(); }).catch((err) => { $("#s-state").textContent = err.message; pollScan(); });

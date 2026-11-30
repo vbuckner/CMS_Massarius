@@ -119,9 +119,11 @@ def folders_to_read(store):
     return result
 
 
-def read_mailbox(name, days, ns=None, say=None):
+def read_mailbox(name, days, ns=None, say=None, step=None):
     """(account, rows, skipped, per_folder) for the last `days` days of one mailbox.
-    say: optional function for progress lines (folder names and counts only)."""
+    say: optional function for progress lines (folder names and counts only).
+    step: optional function told which step this is on (used in error messages)."""
+    step = step or (lambda _text: None)
     ns = ns or outlook()
     store = find_store(ns, name)
     account = store.DisplayName
@@ -134,10 +136,12 @@ def read_mailbox(name, days, ns=None, say=None):
 
     if say:
         say(f"{account}: listing folders")
+    step(f"listing the folders of {account} in Outlook")
     folders = folders_to_read(store)
     if say:
         say(f"{account}: {len(folders)} folders")
     for path, folder in folders:
+        step(f"reading {account}: {path} in Outlook")
         count = 0
         started = time.time()
         try:

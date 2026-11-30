@@ -19,7 +19,7 @@ restrictions
   - To reclassify/tag all emails -- note takes approx 2 hours, may be more (so plug in)
     - python scan.py --retag all --log logs/scan.log
 
-version: v 0.0.6
+version: v 0.0.8
 
 - ✓ info icon
   - ✓ ccs 
@@ -70,16 +70,17 @@ version: v 0.0.6
             - ✓ scrollable
 
     - ✓ Scan
-      - set this as the default open on webpage
+      - ✓ set this as the default open on webpage
       - ✓ pick mailboxes (from config/settings.json), days back, tag the new emails
       - ✓ scan now
       - ✓ tag untagged emails
+      - ✓ button to clear all assigned tags to the date range and re-calc/re-assign
       - ✓ log of the scans
         - ✓ allow collaspable
-        - add a status
-          - a css circle indication
-          - gradient center at X 75% x Y 75%
-        - gray default
+        - ✓ add a status
+          - ✓ a css circle indication
+          - ✓ gradient center at X 75% x Y 75%
+        - ✓ gray default
       - ✓ button --> clear log
         - ✓ bin icon
 
@@ -101,6 +102,8 @@ version: v 0.0.6
 
 - Actions
   - ✓ email scanner (scan.py)
+    - add a note to the top to "start mysql db and anything llm before running a scan"
+      - for each step add an info i pop up with the commands to be copied      
     - ✓ mailboxes: vincent@massarius.com, Massarius | Billing, Massarius | Finance - read only
     - ✓ inbox with its sub folders + sent items, last x days
     - ✓ my_sql cms_db
@@ -128,15 +131,27 @@ version: v 0.0.6
           - ✓ suggest action(s) to clear up
             - ✓ if mysql isnt runnging - suggest running
             - ✓ if outlook library is erroring, etc
-      - whilst running
-        - can the current place its running be held to be included in the error
-          - example. opening outlook -> breaks or opens , reads emails but llm fails... or writing to my_sql fails... so it can assist in fixing it
-          - reason > currently the scan is erroring
-      - once complete, async refresh the combo list in the emails
-      - status of the scan
-        - running -> orange
-        - ran > passed -> green
-        - ran > errored -> red
+      - ✓ whilst running
+        - ✓ can the current place its running be held to be included in the error
+          - ✓ example. opening outlook -> breaks or opens , reads emails but llm fails... or writing to my_sql fails... so it can assist in fixing it
+          - ✓ reason > currently the scan is erroring
+      - ✓ once complete, async refresh the combo list in the emails
+      - ✓ status of the scan
+        - ✓ running -> orange
+        - ✓ ran > passed -> green
+        - ✓ ran > errored -> red
+    - ✓ Tag untagged emails
+      - ✓ Claude... expand on what this button does/is meant to do
+        - answer: it tags only the emails WAITING for tags - ones sent back with 'Tag again' on an email,
+          or scanned with 'Tag the new emails' unticked. Emails that already have tags are not touched,
+          and it does not read outlook. Renamed on the page to 'Tag waiting emails' (with the number waiting).
+    - ✓ Newly added button to clear tags
+      - ✓ for the date range, clear all tags 
+      - ✓ --> unless these are always recalculated, in which case I need to tweak the rules that the llm is applying...
+        - answer: tags are NOT recalculated on their own: only new emails get tags (rules first, then anything llm).
+          The llm decides from the tag list + each tag's description (Settings > Tags), the rules from sender patterns
+          and subject keywords. So: change the descriptions / rules, then 'Clear tags & tag again' for the days to redo.
+          Your own kept / added / rejected tags stay, unless 'also clear my own tags' is ticked.
 
     - ✓ when scanning, next to log collapsable text -> add an css that is spinning balls that change through the rainbox colours as they circle. 
       - ✓ hide once complete

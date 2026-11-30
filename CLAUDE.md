@@ -38,8 +38,10 @@ CMS thoughts for Massarius: an email scanner that stores Outlook mail in a local
 - `tagger.py` auto tags: rules from lookup_tags, then AnythingLLM (OpenAI-style endpoint of the workspace).
 - `diagnose.py` explain(err) -> summary + fix + details; log_block() writes `!! ERROR:` / `!! FIX:` /
   `!! DETAILS >>>` ... `!! <<<` lines that the page shows red / folded. Add new known errors there.
-- `scan.py` the command line the scheduled task and the page run (`--days`, `--mailbox`, `--tag-only`, `--dry-run`,
-  `--verbose`, `--log`).
+- `scan.py` the command line the scheduled task and the page run (`--days`, `--mailbox`, `--tag-only`,
+  `--retag untagged|all|range` (+ `--clear-mine`), `--dry-run`, `--verbose`, `--source`, `--log`). It tracks its
+  current step with step(); pass `step=` into new long stages so errors can say where they happened.
+- Mailbox names contain "|" ("Massarius | Billing"): never join / split lists of them on "|"; send JSON.
 - `server.py` + `web/` the page on http://127.0.0.1:8770 (Scan, Emails tabs + cog Settings with a sub menu: Tags;
   /open/<id> opens in Outlook). The user's own copy runs all day: after changing server.py / cms_db.py / diagnose.py
   tell them to restart it; web/ changes only need a page refresh (Ctrl+F5).

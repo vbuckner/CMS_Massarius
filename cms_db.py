@@ -402,6 +402,54 @@ def queue_retag(conn, which):
     return n
 
 
+def _range_where(accounts, days):
+    marks = ",".join(["%s"] * len(accounts))
+    return f"account IN ({marks}) AND received_at >= NOW() - INTERVAL %s DAY", list(accounts) + [int(days)]
+
+
+def count_range(conn, accounts, days, clear_mine=False):
+    """(emails in the range, tags that 'Clear tags & tag again' would remove)."""
+    if not accounts:
+        return 0, 0
+    where, args = _range_where(accounts, days)
+    cur = conn.cursor()
+    cur.execute(f"SELECT COUNT(*) FROM emails WHERE {where}", args)
+    emails = cur.fetchone()[0]
+    status = "" if clear_mine else "AND t.status = 'auto'"
+    cur.execute(f"SELECT COUNT(*) FROM email_tags t JOIN emails e ON e.id = t.email_id WHERE "
+                f"{where.replace('account', 'e.account').replace('received_at', 'e.received_at')} {status}", args)
+    return emails, cur.fetchone()[0]
+
+
+def queue_retag_range(conn, accounts, days, clear_mine=False):
+    """'Clear tags & tag again': removes the scan's tags (and, with clear_mine, your own kept / added / rejected tags)
+    of the emails received in the last `days` days in these accounts, and queues them for tagging. Returns how many."""
+    if not accounts:
+        return 0
+    where, args = _range_where(accounts, days)
+    cur = conn.cursor()
+    status = "" if clear_mine else "AND t.status = 'auto'"
+    cur.execute(f"DELETE t FROM email_tags t JOIN emails e ON e.id = t.email_id WHERE "
+                f"{where.replace('account', 'e.account').replace('received_at', 'e.received_at')} {status}", args)
+    n = cur.execute(f"UPDATE emails SET tagged_at = NULL, important = NULL, important_why = NULL WHERE {where}", args)
+    conn.commit()
+    return n
+
+
+def waiting_count(conn):
+    """Emails still waiting to be tagged ('Tag again', or scanned with tagging off)."""
+    cur = conn.cursor()
+    cur.execute("SELECT COUNT(*) FROM emails WHERE tagged_at IS NULL")
+    return cur.fetchone()[0]
+
+
+def last_scan(conn):
+    cur = conn.cursor()
+    cur.execute(f"SELECT {', '.join(SCAN_KEYS)} FROM scan_info ORDER BY id DESC LIMIT 1")
+    row = cur.fetchone()
+    return dict(zip(SCAN_KEYS, row)) if row else None
+
+
 def retag(conn, email_ids):
     """Ask the scan to tag these emails again (their auto tags are replaced on the next tagging run)."""
     if not email_ids:
