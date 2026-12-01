@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Spinner preview</title>
+<link rel="stylesheet" href="/web/style.css">
+<link rel="stylesheet" href="/web/dark.css">
+<script>try { document.documentElement.dataset.theme = localStorage.getItem("cms.theme") || "light"; } catch (e) {}</script>
+<style>
+  main { display: flex; gap: 48px; flex-wrap: wrap; align-items: flex-end; padding: 40px; }
+  figure { margin: 0; text-align: center; }
+  .big { transform: scale(4); transform-origin: center; margin: 40px; }
+  .big .rainbow-spinner { display: inline-block; }
+  figcaption { margin-top: 36px; color: var(--muted); }
+  .actual { display: flex; gap: 16px; align-items: center; padding: 0 40px; }
+</style>
+</head>
+<body>
+<header><h1>Working spinner <span class="version">preview - the page picks one of these at random each time</span></h1></header>
+<main>
+  <figure><div class="big"><span class="rainbow-spinner shape-circle"><span class="spin-ring"><i></i><i></i><i></i><i></i><i></i><i></i><i></i></span></span></div>
+    <figcaption>circles</figcaption></figure>
+  <figure><div class="big"><span class="rainbow-spinner shape-box"><span class="spin-ring"><i></i><i></i><i></i><i></i><i></i><i></i><i></i></span></span></div>
+    <figcaption>boxes</figcaption></figure>
+  <figure><div class="big"><span class="rainbow-spinner shape-diamond"><span class="spin-ring"><i></i><i></i><i></i><i></i><i></i><i></i><i></i></span></span></div>
+    <figcaption>diamonds</figcaption></figure>
+</main>
+<div class="actual"><span class="muted">Actual size next to "Log":</span>
+  <span class="rainbow-spinner shape-circle"><span class="spin-ring"><i></i><i></i><i></i><i></i><i></i><i></i><i></i></span></span>
+  <span class="rainbow-spinner shape-box"><span class="spin-ring"><i></i><i></i><i></i><i></i><i></i><i></i><i></i></span></span>
+  <span class="rainbow-spinner shape-diamond"><span class="spin-ring"><i></i><i></i><i></i><i></i><i></i><i></i><i></i></span></span>
+</div>
+</body>
+</html>

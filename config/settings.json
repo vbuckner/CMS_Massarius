@@ -9,5 +9,13 @@
   "scheduleTimes": ["09:00", "17:00"],
   "llmTagging": true,
   "anythingllmWorkspace": "cms-tagger",
-  "llmBodyChars": 2000
+  "llmBodyChars": 2000,
+  "summary": {
+    "myNames": ["Vincent"],
+    "ourDomains": ["massarius.com"],
+    "dataTags": ["data", "dashboard"],
+    "invoiceTags": ["invoice"],
+    "billingAccount": "Massarius | Billing",
+    "financeAccount": "Massarius | Finance"
+  }
 }

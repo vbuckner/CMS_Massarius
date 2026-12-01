@@ -13,6 +13,8 @@ Standard library only (plus the MySQL driver and pywin32 the other modules need)
   POST /api/tag-now              tags the emails still waiting to be tagged (no Outlook)
   GET  /api/retag-range?mailboxes=["a","b"]&days=7&mine=0   how many emails / tags "Clear tags & tag again" touches
   POST /api/retag-range          {"mailboxes": [...], "days": n, "clearMine": false}  clear those tags, tag again
+  POST /api/summarise            {"mailboxes": [...], "days": n}  a new summary of the emails already held (no Outlook)
+  POST /api/log/clear            empties logs/scan.log (the previous contents are kept once as scan.log.bak)
   GET  /api/scans?days=14        the scans of the last 14 days (scan_info)
   GET  /api/scans/<id>           one scan with its summary rows (scan_details)
   GET  /open/<id>                opens that email in Outlook (a link you can use anywhere on this PC)
@@ -30,6 +32,7 @@ from urllib.parse import parse_qs, urlparse
 
 import cms_db
 import diagnose
+import summary_groups
 
 WEB = cms_db.ROOT / "web"
 LOG = Path(os.environ.get("CMS_LOG") or cms_db.ROOT / "logs" / "scan.log")    # CMS_LOG: e.g. a test copy
@@ -69,6 +72,34 @@ def log_tail(since=0, lines=400):
     if since > len(data):            # the file was emptied or replaced
         since = 0
     return data[since:].decode("utf-8", errors="replace").splitlines()[-lines:], len(data)
+
+
+def start_checks(settings):
+    """Is everything a scan needs running? MySQL (a quick login), AnythingLLM (its API), Outlook (the program;
+    not touched through COM, so this never starts Outlook)."""
+    out = {}
+    try:
+        cms_db.connect(settings).close()
+        out["mysql"] = {"ok": True, "text": "MySQL80 is running"}
+    except Exception as err:
+        out["mysql"] = {"ok": False, "text": diagnose.explain(err)["summary"]}
+    try:
+        import tagger
+        llm = tagger.AnythingLLM(settings)
+        llm._call("GET", "/api/v1/auth", timeout=3)
+        out["anythingllm"] = {"ok": True, "text": "AnythingLLM is open"}
+    except FileNotFoundError:
+        out["anythingllm"] = {"ok": False, "text": "no anythingllm.json key file: tagging uses the rules only"}
+    except Exception:
+        out["anythingllm"] = {"ok": False, "text": "AnythingLLM is not open (tagging would use the rules only)"}
+    tasks = subprocess.run(["tasklist", "/FI", "IMAGENAME eq OUTLOOK.EXE", "/NH"], capture_output=True, text=True,
+                           creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)).stdout
+    running = "OUTLOOK.EXE" in tasks.upper()
+    out["outlook"] = {"ok": running, "text": "Outlook is open" if running else "Outlook is not open"}
+    elevated = diagnose.is_elevated()
+    out["server"] = {"ok": not elevated, "text": "the server runs in a normal cmd" if not elevated
+                     else "the server runs as administrator: scans cannot reach Outlook"}
+    return out
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -118,6 +149,8 @@ class Handler(BaseHTTPRequestHandler):
             if parts[0] != "api":
                 return self.fail(404, "not found")
             settings = cms_db.read_settings()
+            if parts[1:] == ["checks"]:
+                return self.ok(start_checks(settings))
             if parts[1:] == ["scan"]:
                 lines, size = log_tail(int(query.get("since", 0) or 0))
                 reply = {"running": scan_running(), "log": lines, "size": size, "last": None, "dbError": ""}
@@ -162,7 +195,12 @@ class Handler(BaseHTTPRequestHandler):
                     return self.ok(cms_db.list_scans(conn, int(query.get("days", 14))))
                 if len(parts) == 3 and parts[1] == "scans":
                     scan = cms_db.get_scan(conn, int(parts[2]))
-                    return self.ok(scan) if scan else self.fail(404, "no such scan")
+                    if not scan:
+                        return self.fail(404, "no such scan")
+                    emails = (cms_db.summary_emails(conn, scan) if scan["mode"] == "summary"
+                              else cms_db.scan_emails(conn, scan["id"]))
+                    scan["groups"] = summary_groups.build(emails, settings.get("summary"))
+                    return self.ok(scan)
             finally:
                 conn.close()
             return self.fail(404, "not found")
@@ -224,6 +262,27 @@ class Handler(BaseHTTPRequestHandler):
             if parts[1:] == ["tag-now"]:
                 start_scan(["--tag-only"])
                 return self.ok({"started": True})
+            if parts[1:] == ["summarise"]:                 # a new summary of the emails already held, no Outlook
+                settings = cms_db.read_settings()
+                boxes = data.get("mailboxes") or []
+                if not boxes or any(b not in settings["mailboxes"] for b in boxes):
+                    return self.fail(400, "pick at least one mailbox from settings.json")
+                days = int(data.get("days") or 1)
+                if not 1 <= days <= 365:
+                    return self.fail(400, "days must be 1 to 365")
+                args = ["--summarise", "--days", str(days)]
+                for b in boxes:
+                    args += ["--mailbox", b]
+                start_scan(args)
+                return self.ok({"started": True})
+            if parts[1:] == ["log", "clear"]:              # empties logs/scan.log (one copy kept as scan.log.bak)
+                if scan_running():
+                    return self.fail(409, "a scan is writing to the log right now; clear it when it has finished")
+                with _lock:
+                    if LOG.exists():
+                        LOG.with_name(LOG.name + ".bak").write_bytes(LOG.read_bytes())
+                        LOG.write_bytes(b"")
+                return self.ok({"cleared": True})
             if parts[1:] == ["retag-range"]:               # 'Clear tags & tag again' for the ticked mailboxes / days
                 settings = cms_db.read_settings()
                 boxes = data.get("mailboxes") or []

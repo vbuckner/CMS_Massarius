@@ -9,6 +9,8 @@
     python scan.py --retag range --days 7 [--mailbox ...] [--clear-mine]
                                                      # no Outlook: clear the tags of the emails received in the
                                                      # last 7 days and tag them again (--clear-mine: your own too)
+    python scan.py --summarise --days 7 [--mailbox ...]
+                                                     # no Outlook: a new summary of the emails already held
     python scan.py --dry-run                         # read and count, write nothing
     python scan.py --log logs/scan.log               # output to the log file (the scheduled task does this)
     python scan.py --source schedule                 # who started it: schedule, page or cli (default)
@@ -112,7 +114,46 @@ def run_tag_only(args, settings):
     return 0
 
 
+def run_summarise(args, settings):
+    """'Summarise': a new summary of the emails already held - received in the last --days in the --mailbox(es),
+    with their current tags. No Outlook, no tagging. It appears in the summary list on the Emails tab."""
+    mailboxes = args.mailbox or settings["mailboxes"]
+    days = args.days or settings["days"]
+    step("connecting to MySQL")
+    conn = cms_db.connect(settings)
+    cms_db.ensure_tables(conn)
+    scan_id = cms_db.start_scan_info(conn, args.source, "summary", days, mailboxes, False)
+    try:
+        step("reading the held emails and their tags from MySQL")
+        emails = cms_db.summary_emails(conn, cms_db.get_scan(conn, scan_id))
+        per_account, per_tag = {}, {}
+        for e in emails:
+            per_account[e["account"]] = per_account.get(e["account"], 0) + 1
+            for t in e["tag_names"]:
+                per_tag[t] = per_tag.get(t, 0) + 1
+        important = sum(1 for e in emails if e.get("important"))
+        step("writing the summary to MySQL")
+        for account in mailboxes:
+            n = per_account.get(account, 0)
+            cms_db.add_scan_detail(conn, scan_id, "account", account, n, f"{n} emails held")
+        for tag, n in sorted(per_tag.items(), key=lambda kv: (-kv[1], kv[0])):
+            cms_db.add_scan_detail(conn, scan_id, "tag", tag, n)
+        cms_db.finish_scan_info(conn, scan_id, "ok", emails_read=len(emails), important=important)
+        print(f"summarise: {len(emails)} emails held in the last {days} day(s) in {len(mailboxes)} mailbox(es), "
+              f"{important} marked important")
+    except Exception as err:
+        finish_failed(conn, scan_id, error_detail(conn, scan_id, err))
+        conn.close()
+        print("summarise: stopped")
+        return 1
+    conn.close()
+    print("summarise: done")
+    return 0
+
+
 def run(args, settings):
+    if args.summarise:
+        return run_summarise(args, settings)
     if args.tag_only or args.retag:
         return run_tag_only(args, settings)
     mailboxes = args.mailbox or settings["mailboxes"]
@@ -181,6 +222,8 @@ def main(argv=None):
                     help="no Outlook: tag again the emails with no tag, all emails, or (range) the emails received "
                          "in the last --days in the --mailbox(es); your own tags are kept unless --clear-mine")
     ap.add_argument("--clear-mine", action="store_true", help="with --retag range: also clear the tags you set yourself")
+    ap.add_argument("--summarise", action="store_true",
+                    help="no Outlook: a new summary of the emails held for the last --days in the --mailbox(es)")
     ap.add_argument("--dry-run", action="store_true", help="read and count only, write nothing")
     ap.add_argument("--verbose", action="store_true", help="progress per folder (names and counts only)")
     ap.add_argument("--source", default="cli", choices=["schedule", "page", "cli"], help="who started this run")

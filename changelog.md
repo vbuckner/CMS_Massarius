@@ -2,6 +2,30 @@
 
 Newest first. One entry per version (the `version:` line in steps.md).
 
+## v 0.0.10 (2026-12-01)
+- Clear log: a labelled "Clear log" button right next to "Log" (it was a small grey bin at the far right). It now
+  empties logs/scan.log itself (asks first, not while a scan runs; the previous contents are kept once as
+  logs/scan.log.bak). `POST /api/log/clear`.
+- Scan tab layout: mailboxes on the left (same width), Days back / Tag the new emails / buttons on the right
+  filling the rest; the Tagging box below for now.
+- New "Summarise" button next to Scan now: no Outlook - makes a new summary of the emails already held for the
+  ticked mailboxes and Days back, with their current tags, and puts it in the summary list (mode "summary").
+  `python scan.py --summarise --days N`, `POST /api/summarise`.
+- The working spinner picks circles, boxes or diamonds at random each time it appears, and swells slightly as it
+  turns. Preview: /web/spinner-preview.html.
+
+## v 0.0.9 (2026-12-01)
+- Scan summary (Emails tab) rebuilt: the run's new emails in fold-out groups with their number of emails, in
+  alternating tints: My account (your name in the sender's own text, not quoted / forwarded parts - open),
+  Invoices to us, Billing account, Other finance, Other, Invoices from us, Data / reports (last). Rules in
+  config/settings.json "summary" and in the new summary_groups.py. Important emails keep their red "!" and reason.
+- Email list: two light greys on alternating rows.
+- Scan tab: "Before a scan: start MySQL and AnythingLLM" with a live green / red dot per step (MySQL, AnythingLLM,
+  classic Outlook, the server in a normal cmd), a Check again button, and an "i" per step with the commands and
+  Copy buttons. New `GET /api/checks` (Outlook is only looked for as a running program, never started).
+- Settings > Display: light / dark / same as Windows. The dark colours are a separate file, web/dark.css; all
+  colours in style.css now have names so dark.css only swaps them. The choice is kept in the browser.
+
 ## v 0.0.8 (2026-11-30)
 - Outlook answering "You are not connected" (offline: no network / VPN, or Work Offline on) now gets its own
   message and fix instead of the general Outlook one.

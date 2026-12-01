@@ -52,7 +52,7 @@ function showTab(name) {
   document.querySelectorAll(".tabs button").forEach((x) => x.classList.toggle("active", x.dataset.tab === name));
   document.querySelectorAll(".tab").forEach((t) => { t.hidden = t.id !== "tab-" + name; });
   if (name === "settings" && !state.tagsLoaded) loadTags();
-  if (name === "scan") pollScan();
+  if (name === "scan") { pollScan(); loadChecks(); }
   if (name === "emails") return loadScans();
 }
 document.querySelectorAll(".tabs button").forEach((b) => b.addEventListener("click", () => showTab(b.dataset.tab)));
@@ -100,7 +100,9 @@ async function loadScans() {
   pick.value = keep;
 }
 function scanLabel(s) {
-  const what = s.mode === "scan" ? `${s.days} day${s.days === 1 ? "" : "s"}, ${s.emails_new} new` : `${s.mode}, ${s.emails_tagged} tagged`;
+  const days = `${s.days} day${s.days === 1 ? "" : "s"}`;
+  const what = s.mode === "scan" ? `${days}, ${s.emails_new} new`
+    : s.mode === "summary" ? `summary of ${days}, ${s.emails_read} emails` : `${s.mode}, ${s.emails_tagged} tagged`;
   const imp = s.important ? `, ${s.important} important` : "";
   const status = s.status === "ok" ? "" : ` [${s.status}]`;
   return `${short(s.started_at)}  ${s.source}  ${what}${imp}${status}`;
@@ -114,27 +116,42 @@ $("#sum-pick").addEventListener("change", async () => {
   catch (err) { box.replaceChildren(el("p", { class: "error" }, err.message)); }
 });
 function renderSummary(s) {
+  // Top: when / who / counts and any errors. Below: the run's new emails in groups (My account open, the rest
+  // folded with their number of emails, reports last). Click an email to open it.
   const by = (kind) => s.details.filter((d) => d.kind === kind);
-  const accounts = by("account"), tags = by("tag"), important = by("important"), notes = by("note"), errors = by("error");
+  const accounts = by("account"), tags = by("tag"), notes = by("note"), errors = by("error");
+  const groups = s.groups || [];
+  const total = groups.reduce((n, g) => n + g.emails.length, 0);
+  const important = groups.reduce((n, g) => n + g.emails.filter((e) => e.important).length, 0);
   const meta = [`Started ${short(s.started_at)}`, s.finished_at ? `finished ${short(s.finished_at)}` : "still running",
-    `by ${s.source}`, s.mode === "scan" ? `${s.days} day(s) back` : s.mode, `status ${s.status}`].join(" · ");
+    `by ${s.source}`, s.mode === "scan" ? `${s.days} day(s) back` : s.mode === "summary" ? `summary of the emails held, ${s.days} day(s) back` : s.mode,
+    `status ${s.status}`].join(" · ");
+  const row = (e) => el("tr", { class: "clickable", title: "Show this email", onclick: () => showEmail(e.id) },
+    el("td", { class: "when" }, short(e.received_at)),
+    el("td", {}, e.account),
+    el("td", { title: e.from_email || "" }, e.from_name || e.from_email || ""),
+    el("td", {}, e.important ? el("span", { class: "imp", title: e.important_why || "looks important" }, "!") : null,
+      e.subject || "(no subject)", e.important && e.important_why ? el("div", { class: "why" }, e.important_why) : null),
+    el("td", {}, (e.tags || []).map((t) => chip(t, e.id, false))));
   const parts = [
     el("div", { class: "summary-meta" }, meta),
     s.mailboxes ? el("div", { class: "summary-meta muted" }, "Mailboxes: " + s.mailboxes) : null,
     s.message ? el("div", { class: "summary-meta error" }, s.message) : null,
-    accounts.length ? [el("h4", {}, "Accounts"), el("table", {}, accounts.map((d) => el("tr", {}, el("td", {}, d.label), el("td", {}, d.text))))] : null,
-    [el("h4", {}, `Tags given in this run (${s.emails_tagged} emails tagged)`),
-      tags.length ? el("div", {}, tags.map((d) => el("span", { class: "count-chip" }, `${d.label} ${d.value}`))) : el("div", { class: "muted" }, "none")],
-    [el("h4", {}, `Looks important (AnythingLLM) - ${important.length}`),
-      important.length ? el("table", {}, important.map((d) => el("tr", { class: "clickable", title: "Show this email", onclick: () => showEmail(d.email_id) },
-        el("td", {}, short(d.received_at)), el("td", {}, d.account || ""), el("td", {}, d.from_name || ""),
-        el("td", {}, d.subject || "(no subject)"), el("td", { class: "why" }, d.text || ""))))
-        : el("div", { class: "muted" }, "none flagged")],
-    notes.length ? [el("h4", {}, "Notes"), notes.map((d) => el("div", { class: "muted" }, `${d.label}: ${d.text}${d.fix ? " - " + d.fix : ""}`))] : null,
+    el("div", { class: "summary-facts" },
+      accounts.map((d) => el("span", {}, el("b", {}, d.label + ": "), d.text)),
+      s.mode === "scan" ? el("span", {}, el("b", {}, "New emails: "), String(total)) : null,
+      important ? el("span", { class: "why" }, `${important} look important (!)`) : null),
     errors.length ? [el("h4", {}, "Errors"), errors.map((d) => el("div", { class: "err-row" },
       el("div", { class: "error" }, `${d.label}: ${d.text}${d.value ? " (" + d.value + ")" : ""}`),
       d.fix ? el("div", { class: "fix" }, "What to do: " + d.fix) : null,
-      d.trace ? el("details", {}, el("summary", {}, "details"), el("pre", {}, d.trace)) : null))] : null];
+      d.trace ? el("details", {}, el("summary", {}, "details"), el("pre", {}, d.trace)) : null))] : null,
+    notes.length ? notes.map((d) => el("div", { class: "muted" }, `${d.label}: ${d.text}${d.fix ? " - " + d.fix : ""}`)) : null,
+    groups.map((g, i) => el("details", { class: "grp" + (i % 2 ? " alt" : ""), open: g.open },
+      el("summary", {}, g.title, el("span", { class: "n" }, String(g.emails.length))),
+      el("table", {}, g.emails.map(row)))),
+    !groups.length && tags.length ? [el("h4", {}, `Tags given in this run (${s.emails_tagged} emails tagged)`),
+      el("div", {}, tags.map((d) => el("span", { class: "count-chip" }, `${d.label} ${d.value}`)))] : null,
+    !groups.length && s.mode === "scan" && s.status !== "running" ? el("div", { class: "muted" }, "No new emails in this run.") : null];
   $("#sum-body").replaceChildren(...parts.flat(3).filter(Boolean));
 }
 
@@ -324,9 +341,14 @@ async function pollScan() {
   dot.className = "status-dot " + run.cls;
   dot.title = run.title;
   const running = run.cls === "running";
+  if (running && $("#s-spinner").hidden) {      // circles, boxes or diamonds, picked at random each time
+    const shape = ["shape-circle", "shape-box", "shape-diamond"][Math.floor(Math.random() * 3)];
+    $("#s-spinner").className = "rainbow-spinner " + shape;
+  }
   $("#s-spinner").hidden = !running;
   $("#s-state").textContent = running ? "scanning..." : "";
-  $("#s-run").disabled = $("#s-tagnow").disabled = $("#s-retag").disabled = s.running;
+  $("#s-run").disabled = $("#s-summarise").disabled = $("#s-tagnow").disabled = $("#s-retag").disabled = s.running;
+  $("#s-clear").disabled = s.running;
   // a new or finished run (also a scheduled one): refresh the summary list and the counts
   const key = s.last ? `${s.last.id}:${s.last.status}` : "";
   if (state.lastKey !== undefined && key !== state.lastKey) { loadScans(); loadInfo(); if (state.emailsShown) loadEmails(); }
@@ -345,10 +367,19 @@ async function scanFinished() {
 
 function tickedMailboxes() { return [...document.querySelectorAll("#s-boxes input:checked")].map((i) => i.value); }
 
-$("#s-clear").addEventListener("click", (e) => {
+$("#s-clear").addEventListener("click", async (e) => {
   e.preventDefault();                            // the button sits in the log's fold-out header
-  store.set("logSince", state.logSize || 0);
-  $("#s-log").replaceChildren();
+  if (!confirm("Empty the log file? (The previous contents are kept once as logs/scan.log.bak.)")) return;
+  try {
+    await api("/api/log/clear", {});
+    store.set("logSince", 0);
+    $("#s-log").replaceChildren();
+    pollScan();
+  } catch (err) { showError(err); }
+});
+$("#s-summarise").addEventListener("click", async () => {
+  try { await api("/api/summarise", { mailboxes: tickedMailboxes(), days: Number($("#s-days").value) }); pollScan(); }
+  catch (err) { showError(err); }
 });
 $("#s-run").addEventListener("click", async () => {
   try { await api("/api/scan", { mailboxes: tickedMailboxes(), days: Number($("#s-days").value), tag: $("#s-tag").checked }); pollScan(); }
@@ -374,5 +405,77 @@ $("#s-retag").addEventListener("click", async () => {
   } catch (err) { showError(err); }
 });
 
+// ------------------------------------------------ start-up note (Scan tab)
+// Each step shows whether it is running now, and an "i" with the commands to copy.
+const STARTUP = [
+  { key: "mysql", title: "MySQL80 (the database)",
+    note: "In a cmd opened with 'Run as administrator' (Start menu, type cmd, right-click > Run as administrator):",
+    cmds: ["net start MySQL80"],
+    extra: ["Optional, once: start it with Windows from now on (also in an administrator cmd):", "sc config MySQL80 start= auto"] },
+  { key: "anythingllm", title: "AnythingLLM (the AI tagging)",
+    note: "Start menu > AnythingLLM, or in a cmd:",
+    cmds: ['start "" "%LOCALAPPDATA%\\Programs\\AnythingLLM\\AnythingLLM.exe"'] },
+  { key: "outlook", title: "Classic Outlook (the mail)",
+    note: "Start menu > Outlook (the classic one, not 'new Outlook'), or in a cmd:",
+    cmds: ["start outlook"] },
+  { key: "server", title: "This page's server, in a NORMAL cmd",
+    note: "Not 'Run as administrator' - from an administrator cmd the scans cannot reach Outlook:",
+    cmds: ["cd /d C:\\Dev\\GIT\\CMS_Massarius", "python server.py"] },
+];
+
+function copyButton(text) {
+  const b = el("button", { title: "Copy to the clipboard" }, "Copy");
+  b.addEventListener("click", async () => {
+    try { await navigator.clipboard.writeText(text); }
+    catch { const t = el("textarea", {}, text); document.body.append(t); t.select(); document.execCommand("copy"); t.remove(); }
+    b.textContent = "Copied"; setTimeout(() => { b.textContent = "Copy"; }, 1200);
+  });
+  return b;
+}
+
+function infoPop(step) {
+  const box = el("div", { class: "pop-box", hidden: true },
+    el("p", {}, step.note), step.cmds.map((c) => el("div", { class: "cmd" }, el("code", {}, c), copyButton(c))),
+    step.extra ? [el("p", { class: "muted" }, step.extra[0]), el("div", { class: "cmd" }, el("code", {}, step.extra[1]), copyButton(step.extra[1]))] : null);
+  const btn = el("button", { class: "info-icon small", type: "button", title: "How to start it", "aria-expanded": "false" }, "i");
+  btn.addEventListener("click", (e) => {
+    e.stopPropagation();
+    const open = box.hidden;
+    document.querySelectorAll(".pop-box").forEach((p) => { p.hidden = true; });
+    document.querySelectorAll(".startup .info-icon").forEach((i) => i.setAttribute("aria-expanded", "false"));
+    box.hidden = !open;
+    btn.setAttribute("aria-expanded", String(open));
+  });
+  return el("span", { class: "pop" }, btn, box);
+}
+document.addEventListener("click", (e) => {
+  if (!e.target.closest(".pop")) document.querySelectorAll(".pop-box").forEach((p) => { p.hidden = true; });
+}, true);
+
+function renderStartup(checks) {
+  $("#c-list").replaceChildren(...STARTUP.map((step) => {
+    const c = checks && checks[step.key];
+    const dot = el("span", { class: "status-dot " + (!c ? "" : c.ok ? "ok" : "failed"), title: c ? c.text : "not checked" });
+    return el("li", {}, el("span", { class: "row" }, dot, el("span", {}, step.title), infoPop(step),
+      el("span", { class: "state" }, c ? c.text : "")));
+  }));
+}
+async function loadChecks() {
+  renderStartup(null);
+  renderStartup(await api("/api/checks").catch(() => null));
+}
+$("#c-recheck").addEventListener("click", loadChecks);
+
+// ------------------------------------------------ settings: display (light / dark / same as Windows)
+function applyTheme(theme) {
+  document.documentElement.dataset.theme = theme;
+  store.set("theme", theme);
+}
+document.querySelectorAll('input[name="theme"]').forEach((r) => {
+  r.checked = r.value === (document.documentElement.dataset.theme || "light");
+  r.addEventListener("change", () => r.checked && applyTheme(r.value));
+});
+
 // ------------------------------------------------ start (the Scan tab opens first)
+loadChecks();
 loadInfo().then(() => { pollScan(); loadScans(); }).catch((err) => { $("#s-state").textContent = err.message; pollScan(); });

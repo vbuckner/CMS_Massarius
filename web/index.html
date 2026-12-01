@@ -5,6 +5,12 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>CMS Massarius</title>
 <link rel="stylesheet" href="/web/style.css">
+<link rel="stylesheet" href="/web/dark.css">
+<script>
+  // light / dark / auto (same as Windows), chosen in Settings > Display; set before the page draws, so no flash
+  try { document.documentElement.dataset.theme = localStorage.getItem("cms.theme") || "light"; }
+  catch (e) { document.documentElement.dataset.theme = "light"; }
+</script>
 </head>
 <body>
 <header>
@@ -31,7 +37,17 @@
   <section id="tab-settings" class="tab" hidden>
     <nav class="subtabs">
       <button data-sub="tags" class="active">Tags</button>
+      <button data-sub="display">Display</button>
     </nav>
+    <div id="sub-display" class="subtab" hidden>
+      <div class="display-box">
+        <h3>Colours</h3>
+        <label><input type="radio" name="theme" value="light"> Light</label>
+        <label><input type="radio" name="theme" value="dark"> Dark</label>
+        <label><input type="radio" name="theme" value="auto"> Same as Windows (follows its light / dark setting)</label>
+        <p class="muted">Kept in this browser. The dark colours are in web/dark.css.</p>
+      </div>
+    </div>
     <div id="sub-tags" class="subtab">
     <div class="tags-top">
       <p class="muted">The scan tags new emails with these rules, then asks AnythingLLM (local Qwen) to pick from the same list.
@@ -49,16 +65,27 @@
 
   <!-- Scan -->
   <section id="tab-scan" class="tab">
+    <div class="startup">
+      <div class="row"><h3>Before a scan: start MySQL and AnythingLLM</h3>
+        <button id="c-recheck" title="Check what is running now">Check again</button></div>
+      <ol id="c-list"></ol>
+    </div>
     <div id="s-warn" class="warn" hidden></div>
     <div class="scan-form">
-      <fieldset><legend>Mailboxes</legend><div id="s-boxes"></div></fieldset>
-      <label>Days back <input id="s-days" type="number" min="1" max="365" value="1"></label>
-      <label><input id="s-tag" type="checkbox" checked> Tag the new emails</label>
-      <div class="buttons">
-        <button id="s-run" class="primary">Scan now</button>
+      <div class="scan-row">
+        <fieldset class="boxes"><legend>Mailboxes</legend><div id="s-boxes"></div></fieldset>
+        <div class="scan-controls">
+          <label>Days back <input id="s-days" type="number" min="1" max="365" value="1"></label>
+          <label><input id="s-tag" type="checkbox" checked> Tag the new emails</label>
+          <div class="buttons">
+            <button id="s-run" class="primary" title="Read the ticked mailboxes in Outlook for the days back, store and tag the new emails">Scan now</button>
+            <button id="s-summarise" title="No Outlook: a new summary of the emails already held for the ticked mailboxes and days back, with their current tags">Summarise</button>
+          </div>
+          <p class="muted"><b>Scan now</b> reads Outlook; <b>Summarise</b> only remakes the summary from the emails already
+            held (current tags), for the ticked mailboxes and days back. Both end up in the summary list on the Emails tab.
+            The scheduled task scans every day (scripts/schedule_scan.ps1).</p>
+        </div>
       </div>
-      <p class="muted">The scheduled task also scans every day (scripts/schedule_scan.ps1). Emails already stored are refreshed,
-        and tags you set or rejected are kept. Each run's summary is on the Emails tab.</p>
 
       <fieldset class="tag-tools"><legend>Tagging (no Outlook needed)</legend>
         <div class="tool">
@@ -78,12 +105,13 @@
     <details id="s-logbox" class="logbox" open>
       <summary>Log
         <span id="s-status" class="status-dot" title="No run yet"></span>
-        <span id="s-spinner" class="rainbow-spinner" hidden title="Scanning...">
-          <i></i><i></i><i></i><i></i><i></i><i></i><i></i>
+        <span id="s-spinner" class="rainbow-spinner" hidden title="Working...">
+          <span class="spin-ring"><i></i><i></i><i></i><i></i><i></i><i></i><i></i></span>
         </span>
         <span id="s-state" class="muted"></span>
-        <button id="s-clear" class="bin" type="button" title="Clear the log (only this view: the log file is kept)" aria-label="Clear the log">
+        <button id="s-clear" class="bin" type="button" title="Empty the log file (the previous contents are kept once as logs/scan.log.bak)">
           <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><path fill="currentColor" d="M9 3h6l1 2h4v2H4V5h4l1-2zm-3 6h12l-1 12H7L6 9zm4 2v8h2v-8h-2zm4 0v8h2v-8h-2z"/></svg>
+          Clear log
         </button>
       </summary>
       <div id="s-log" class="log"></div>

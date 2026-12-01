@@ -19,7 +19,7 @@ restrictions
   - To reclassify/tag all emails -- note takes approx 2 hours, may be more (so plug in)
     - python scan.py --retag all --log logs/scan.log
 
-version: v 0.0.8
+version: v 0.0.10
 
 - ✓ info icon
   - ✓ ccs 
@@ -52,6 +52,7 @@ version: v 0.0.8
     - ✓ Emails
       - ✓ filters: account, tag (or no tag), search subject / sender
       - ✓ list: received, account, from, subject, tags - 100 per page, newer / older buttons
+        - ✓ two light greys alternatiing per row
       - ✓ click an email: from, to, cc, sent on, received, folder, attachments, body
       - ✓ tags on the email
         - ✓ dashed = set by the scan: ✓ keep it, × not this tag (the scan will not add it again)
@@ -98,12 +99,16 @@ version: v 0.0.8
         - ✓ colour the saved lines in very light green
         - ✓ and adjustments/dirtying the row, change to orange, inclduing the new row.
         - ✓ have a second add tag button at the top -> jumps to the bottom and creates like the current button does
+        - ✓ option for dark mode
+          - ✓ css separate?
+            - answer: yes - web/dark.css only swaps the colours; Settings > Display: light / dark / same as Windows
 
 
 - Actions
   - ✓ email scanner (scan.py)
-    - add a note to the top to "start mysql db and anything llm before running a scan"
-      - for each step add an info i pop up with the commands to be copied      
+    - ✓ add a note to the top to "start mysql db and anything llm before running a scan"
+      - ✓ for each step add an info i pop up with the commands to be copied      
+        - each step also shows a live green / red dot (MySQL, AnythingLLM, Outlook, server in a normal cmd)
     - ✓ mailboxes: vincent@massarius.com, Massarius | Billing, Massarius | Finance - read only
     - ✓ inbox with its sub folders + sent items, last x days
     - ✓ my_sql cms_db
@@ -140,6 +145,25 @@ version: v 0.0.8
         - ✓ running -> orange
         - ✓ ran > passed -> green
         - ✓ ran > errored -> red
+      - ✓ I am finding the summary not as much use as I thought
+        - ✓ alternate grouping, colour background slightly
+        - ✓ collapse sections
+        - ✓ add number of emails to the collapsed titles
+        - ✓ my account - where my name is mentioned in the email body (from the sender, not forwarded part) 
+          - ✓ group and have opened (not collapsed)
+        - ✓ data tagged emails (they are usually reports) 
+          - ✓ placed last in the summary
+        - ✓ invoices
+          - ✓ from us (massarius) can be collapsed - lower down, just abot data
+          - ✓ from others - collapsed but grouped and higher up
+        - ✓ billing account (collapsed)
+          - ✓ questions on invoices from clients
+        - ✓ other finance info grouped
+          - note: the group rules are in config/settings.json under "summary": myNames (Vincent), ourDomains
+            (massarius.com), dataTags (data, dashboard - there is no 'data' tag yet), invoiceTags, billing / finance account.
+            Order: my account (open), invoices to us, billing, other finance, other, invoices from us, data / reports (last).
+            The name is only looked for in the sender's own text (cut off at From: / Van: / -----Original Message----- etc).
+
     - ✓ Tag untagged emails
       - ✓ Claude... expand on what this button does/is meant to do
         - answer: it tags only the emails WAITING for tags - ones sent back with 'Tag again' on an email,
@@ -157,4 +181,30 @@ version: v 0.0.8
       - ✓ hide once complete
       - ✓ auto swap to emails tab
   - ✓ Scan -> clear log button
-    - ✓ clears the div with the log information
+    - ✓ clears the div with the log information / if this is a file, erases the contents of the file
+    - ✓ this still isnt available -- please add it
+      - note: it was there as a small grey bin at the far right of the Log bar; now a labelled 'Clear log' button
+        right next to 'Log'. It empties logs/scan.log (asks first; the previous contents are kept once as scan.log.bak).
+
+
+  - adjustments to layout
+    - ✓ scan > scan section
+      - ✓ mailboxes on the left in div - same width as now
+      - ✓ days back, tag new emails and 'scan now' button on the right in a div fills rest of space
+      - ✓ extra button next to scan -> 'summarise'
+        - ✓ reads current tags and held emails for x days back selected until now
+        - ✓ remakes summary
+        - ✓ makes available on the drop down of summaries
+        - ✓ whilst running, spin the spinner
+          - ✓ randomly pick as a diamon, a box or a circle
+          - ✓ as it 'rotates', enlarge the icon slightly
+          - ✓ gimme a preview in the notes you make please
+            - preview: http://127.0.0.1:8770/web/spinner-preview.html (all three, large and at actual size)
+              used for every run (scan, summarise, tagging), not only summarise
+    - for the account column, the text of the account can be 60% of normal font
+    - option to close the email preview, or make it thinner
+    - move the tags to the first column
+    - harder option - when reselecting a email at the top (summary section) can the drop down filters be reset to all ?
+
+    - scan > tagging 
+      - the section about tagging and the two buttons plus checkbox

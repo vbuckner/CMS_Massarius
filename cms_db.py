@@ -22,6 +22,7 @@ DEFAULT_SETTINGS = {
     "anythingllmCredentialsFile": "anythingllm.json", "database": "cms_db", "mailboxes": [], "days": 1,
     "scheduleTimes": ["09:00", "17:00"], "llmTagging": True, "anythingllmWorkspace": "cms-tagger",
     "llmBodyChars": 2000,
+    "summary": {},          # rules for the summary groups; see summary_groups.DEFAULTS
 }
 
 
@@ -353,6 +354,38 @@ def list_scans(conn, days=14):
     cur.execute(f"SELECT {', '.join(SCAN_KEYS)} FROM scan_info WHERE started_at >= NOW() - INTERVAL %s DAY "
                 "ORDER BY started_at DESC", (int(days),))
     return [dict(zip(SCAN_KEYS, r)) for r in cur.fetchall()]
+
+
+def scan_emails(conn, scan_id):
+    """The emails this scan stored first, with their tag names (rejected ones left out) and body (for grouping)."""
+    cur = conn.cursor()
+    keys = ["id", "account", "received_at", "from_name", "from_email", "subject", "important", "important_why", "body"]
+    cur.execute(f"SELECT {', '.join(keys)} FROM emails WHERE scan_id = %s ORDER BY received_at DESC", (scan_id,))
+    emails = [dict(zip(keys, r)) for r in cur.fetchall()]
+    tags = tags_for(conn, [e["id"] for e in emails])
+    for e in emails:
+        e["tags"] = [t for t in tags.get(e["id"], []) if t["status"] != "rejected"]
+        e["tag_names"] = [t["tag"] for t in e["tags"]]
+    return emails
+
+
+def summary_emails(conn, scan):
+    """For a 'summary' run: the emails held for its mailboxes, received in the `days` before the run (current tags)."""
+    accounts = [a for a in (scan.get("mailboxes") or "").split("; ") if a]
+    if not accounts:
+        return []
+    cur = conn.cursor()
+    keys = ["id", "account", "received_at", "from_name", "from_email", "subject", "important", "important_why", "body"]
+    marks = ",".join(["%s"] * len(accounts))
+    cur.execute(f"SELECT {', '.join(keys)} FROM emails WHERE account IN ({marks}) "
+                "AND received_at >= %s - INTERVAL %s DAY AND received_at <= %s ORDER BY received_at DESC",
+                accounts + [scan["started_at"], int(scan["days"] or 1), scan["started_at"]])
+    emails = [dict(zip(keys, r)) for r in cur.fetchall()]
+    tags = tags_for(conn, [e["id"] for e in emails])
+    for e in emails:
+        e["tags"] = [t for t in tags.get(e["id"], []) if t["status"] != "rejected"]
+        e["tag_names"] = [t["tag"] for t in e["tags"]]
+    return emails
 
 
 def get_scan(conn, scan_id):

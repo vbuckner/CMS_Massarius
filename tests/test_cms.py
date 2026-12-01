@@ -161,6 +161,40 @@ class CmsTests(unittest.TestCase):
         self.assertEqual(cms_db.waiting_count(self.conn), 0)
 
 
+class SummaryGroupTests(unittest.TestCase):
+    def test_own_text_cuts_quoted_parts(self):
+        import summary_groups as g
+        body = "Hi Anna,\nsee below.\n\nFrom: Vincent <v@massarius.com>\nSent: Monday\nHi Vincent, ..."
+        self.assertFalse(g.mentions(body, ["Vincent"]))
+        self.assertTrue(g.mentions("Beste Vincent,\nkun je ...\n\nVan: Piet\n...", ["Vincent"]))
+        self.assertTrue(g.mentions("Thanks vincent!", ["Vincent"]))
+        self.assertFalse(g.mentions("Thanks Vincenta", ["Vincent"]))
+        self.assertFalse(g.mentions("FYI\n-----Original Message-----\nDear Vincent", ["Vincent"]))
+        self.assertFalse(g.mentions("ok\nOn Mon 1 Dec 2026, Piet wrote:\n> Vincent?", ["Vincent"]))
+        self.assertFalse(g.mentions("ok\nOp ma 1 dec 2026 schreef Piet:\nVincent?", ["Vincent"]))
+
+    def test_groups_and_order(self):
+        import summary_groups as g
+        e = lambda i, **kw: dict({"id": i, "account": "vincent@massarius.com", "from_email": "x@other.nl",
+                                  "body": "", "tag_names": []}, **kw)
+        emails = [
+            e(1, tag_names=["dashboard"], body="Hi Vincent"),                       # data wins
+            e(2, tag_names=["invoice"], from_email="finance@massarius.com"),          # invoice from us
+            e(3, tag_names=["invoice"]),                                              # invoice to us
+            e(4, body="Hi Vincent, can you check?"),                                  # mine
+            e(5, account="Massarius | Billing", body="Question on invoice 12"),      # billing
+            e(6, account="Massarius | Finance"),                                      # finance
+            e(7),                                                                     # other
+        ]
+        groups = g.build(emails)
+        self.assertEqual([(x["key"], [m["id"] for m in x["emails"]]) for x in groups],
+                         [("mine", [4]), ("invoices_in", [3]), ("billing", [5]), ("finance", [6]), ("other", [7]),
+                          ("invoices_out", [2]), ("data", [1])])
+        self.assertEqual([x["open"] for x in groups], [True, False, False, False, False, False, False])
+        self.assertNotIn("body", groups[0]["emails"][0])
+        self.assertEqual([x["key"] for x in g.build([e(9)])], ["other"])           # empty groups are left out
+
+
 class DiagnoseTests(unittest.TestCase):
     def test_explanations(self):
         import MySQLdb

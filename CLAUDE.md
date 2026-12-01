@@ -38,6 +38,9 @@ CMS thoughts for Massarius: an email scanner that stores Outlook mail in a local
 - `tagger.py` auto tags: rules from lookup_tags, then AnythingLLM (OpenAI-style endpoint of the workspace).
 - `diagnose.py` explain(err) -> summary + fix + details; log_block() writes `!! ERROR:` / `!! FIX:` /
   `!! DETAILS >>>` ... `!! <<<` lines that the page shows red / folded. Add new known errors there.
+- `summary_groups.py` groups a scan's new emails for the summary (rules: settings.json "summary"); tested.
+- `web/dark.css` dark mode: only overrides the colour variables of style.css. Any new colour in style.css gets a
+  variable in :root AND a dark value in dark.css (both blocks: data-theme="dark" and the auto media query).
 - `scan.py` the command line the scheduled task and the page run (`--days`, `--mailbox`, `--tag-only`,
   `--retag untagged|all|range` (+ `--clear-mine`), `--dry-run`, `--verbose`, `--source`, `--log`). It tracks its
   current step with step(); pass `step=` into new long stages so errors can say where they happened.
