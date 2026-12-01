@@ -65,11 +65,16 @@
 
   <!-- Scan -->
   <section id="tab-scan" class="tab">
-    <div class="startup">
-      <div class="row"><h3>Before a scan: start MySQL and AnythingLLM</h3>
-        <button id="c-recheck" title="Check what is running now">Check again</button></div>
+    <details class="startup" id="startup">
+      <summary>
+        <span id="c-overall-spin" class="rainbow-spinner" title="Checking..."><span class="spin-ring"><i></i><i></i><i></i><i></i><i></i><i></i><i></i></span></span>
+        <span id="c-overall" class="status-dot" hidden></span>
+        <h3>Before a scan: start MySQL and AnythingLLM</h3>
+        <span id="c-summary" class="state"></span>
+        <button id="c-recheck" title="Check what is running now">Check again</button>
+      </summary>
       <ol id="c-list"></ol>
-    </div>
+    </details>
     <div id="s-warn" class="warn" hidden></div>
     <div class="scan-form">
       <div class="scan-row">
@@ -138,7 +143,7 @@
     <div id="e-split" class="split" hidden>
       <div class="list-wrap">
         <table class="list">
-          <thead><tr><th>Received</th><th>Account</th><th>From</th><th>Subject</th><th>Tags</th></tr></thead>
+          <thead><tr><th>Tags</th><th>Received</th><th>Account</th><th>From</th><th>Subject</th></tr></thead>
           <tbody id="e-rows"></tbody>
         </table>
         <div class="pager"><button id="e-prev">&larr; Newer</button><button id="e-next">Older &rarr;</button></div>

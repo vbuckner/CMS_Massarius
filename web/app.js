@@ -127,12 +127,12 @@ function renderSummary(s) {
     `by ${s.source}`, s.mode === "scan" ? `${s.days} day(s) back` : s.mode === "summary" ? `summary of the emails held, ${s.days} day(s) back` : s.mode,
     `status ${s.status}`].join(" · ");
   const row = (e) => el("tr", { class: "clickable", title: "Show this email", onclick: () => showEmail(e.id) },
+    el("td", {}, (e.tags || []).map((t) => chip(t, e.id, false))),
     el("td", { class: "when" }, short(e.received_at)),
-    el("td", {}, e.account),
+    el("td", { class: "acct" }, e.account),
     el("td", { title: e.from_email || "" }, e.from_name || e.from_email || ""),
     el("td", {}, e.important ? el("span", { class: "imp", title: e.important_why || "looks important" }, "!") : null,
-      e.subject || "(no subject)", e.important && e.important_why ? el("div", { class: "why" }, e.important_why) : null),
-    el("td", {}, (e.tags || []).map((t) => chip(t, e.id, false))));
+      e.subject || "(no subject)", e.important && e.important_why ? el("div", { class: "why" }, e.important_why) : null));
   const parts = [
     el("div", { class: "summary-meta" }, meta),
     s.mailboxes ? el("div", { class: "summary-meta muted" }, "Mailboxes: " + s.mailboxes) : null,
@@ -182,12 +182,12 @@ async function loadEmails() {
     state.total = data.total;
     $("#e-count").textContent = data.total ? `${state.offset + 1}-${state.offset + data.emails.length} of ${data.total}` : "no emails";
     $("#e-rows").replaceChildren(...data.emails.map((e) => el("tr", { class: e.id === state.selected ? "selected" : "", onclick: () => openDetail(e.id) },
+      el("td", {}, e.tags.filter((t) => t.status !== "rejected").map((t) => chip(t, e.id, false))),
       el("td", {}, short(e.received_at)),
-      el("td", {}, e.account),
+      el("td", { class: "acct" }, e.account),
       el("td", { title: e.from_email || "" }, e.from_name || e.from_email || ""),
       el("td", {}, e.important ? el("span", { class: "imp", title: e.important_why || "looks important" }, "!") : null,
-        (e.subject || "(no subject)") + (e.attachment_count ? " 📎" : "")),
-      el("td", {}, e.tags.filter((t) => t.status !== "rejected").map((t) => chip(t, e.id, false))))));
+        (e.subject || "(no subject)") + (e.attachment_count ? " 📎" : "")))));
     $("#e-prev").disabled = state.offset === 0;
     $("#e-next").disabled = state.offset + PAGE >= state.total;
   } catch (err) { $("#e-rows").replaceChildren(el("tr", {}, el("td", { colspan: 5, class: "error" }, err.message))); }
@@ -199,13 +199,20 @@ $("#e-prev").addEventListener("click", () => { state.offset = Math.max(0, state.
 $("#e-next").addEventListener("click", () => { state.offset += PAGE; loadEmails(); });
 
 async function showEmail(id) {
-  if (!state.emailsShown) await showList();
-  $("#e-split").hidden = false;
+  $("#f-account").value = ""; $("#f-tag").value = ""; $("#f-search").value = "";   // filters back to all
+  state.offset = 0;
+  state.selected = id;
+  await showList();
   openDetail(id);
   $("#e-split").scrollIntoView({ behavior: "smooth", block: "start" });
 }
 
 // ------------------------------------------------ email detail
+function closeDetail() {
+  $("#detail").hidden = true;
+  state.selected = null;
+  document.querySelectorAll("#e-rows tr.selected").forEach((tr) => tr.classList.remove("selected"));
+}
 async function openDetail(id) {
   state.selected = id;
   const e = await api("/api/emails/" + id).catch(showError);
@@ -216,7 +223,18 @@ async function openDetail(id) {
   pick.addEventListener("change", () => pick.value && setTag(id, Number(pick.value), "add"));
   const box = $("#detail");
   box.hidden = false;
+  box.classList.toggle("wide", store.get("detailWide", "0") === "1");
+  const widthBtn = el("button", { title: "Make the preview wider / thinner" }, box.classList.contains("wide") ? "Thinner" : "Wider");
+  widthBtn.addEventListener("click", () => {
+    const wide = !box.classList.contains("wide");
+    box.classList.toggle("wide", wide);
+    store.set("detailWide", wide ? "1" : "0");
+    widthBtn.textContent = wide ? "Thinner" : "Wider";
+  });
+  const closeBtn = el("button", { title: "Close the preview" }, "\u00d7");
+  closeBtn.addEventListener("click", closeDetail);
   box.replaceChildren(
+    el("div", { class: "detail-bar" }, widthBtn, closeBtn),
     el("h2", {}, e.important ? el("span", { class: "imp" }, "!") : null, e.subject || "(no subject)"),
     el("dl", {},
       el("dt", {}, "Account"), el("dd", {}, e.account),
@@ -461,10 +479,21 @@ function renderStartup(checks) {
   }));
 }
 async function loadChecks() {
+  $("#c-overall-spin").hidden = false;              // the turning icon until the checks are back
+  $("#c-overall").hidden = true;
+  $("#c-summary").textContent = "checking...";
   renderStartup(null);
-  renderStartup(await api("/api/checks").catch(() => null));
+  const checks = await api("/api/checks").catch(() => null);
+  renderStartup(checks);
+  const results = checks ? Object.values(checks) : [];
+  const bad = results.filter((c) => !c.ok);
+  $("#c-overall-spin").hidden = true;
+  $("#c-overall").hidden = false;
+  $("#c-overall").className = "status-dot " + (!checks ? "failed" : bad.length ? "failed" : "ok");
+  $("#c-overall").title = !checks ? "could not check" : bad.length ? bad.map((c) => c.text).join("; ") : "all running";
+  $("#c-summary").textContent = !checks ? "could not check" : bad.length ? `${bad.length} not ready - open for details` : "all running";
 }
-$("#c-recheck").addEventListener("click", loadChecks);
+$("#c-recheck").addEventListener("click", (e) => { e.preventDefault(); loadChecks(); });   // the button sits in the fold-out header
 
 // ------------------------------------------------ settings: display (light / dark / same as Windows)
 function applyTheme(theme) {

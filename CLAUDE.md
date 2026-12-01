@@ -5,7 +5,10 @@ Read this first in every session on this repo. Keep it up to date when something
 ## What it is
 CMS thoughts for Massarius: an email scanner that stores Outlook mail in a local MySQL database, tags it, and
 (later) a "brain" style interface that can answer questions over it and run agents. The user's spec and to-do list is
-`steps.md`; finished items get a tick after the `-` (`- ✓ text`).
+`steps.md`; finished items get a tick after the `-` (`- ✓ text`). Since v 0.0.11 it is grouped per tab:
+general page (info icon, title, menu), "- Scan tab", "- Emails tab", "- Settings (cog)", then "- Actions" (scan.py,
+the scanner behind the page). New requests may still arrive anywhere; build them where they are, and if asked to
+tidy up, move whole blocks under their tab without changing wording or ticks.
 
 ## Hard rules (from steps.md, never break them)
 - **Email content stays on this PC.** Never print or read subjects, senders, recipients, bodies, attachment names

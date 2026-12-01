@@ -2,6 +2,13 @@
 
 Newest first. One entry per version (the `version:` line in steps.md).
 
+## v 0.0.11 (2026-12-01)
+- Email list and summary rows: tags in the first column; the account in 60% size text.
+- Email preview: thinner by default (38%), a Wider / Thinner button (remembered in the browser) and x to close.
+- Clicking an email in the summary resets the filters (account, tag, search) to all, so it shows in the list.
+- "Before a scan" is folded up: a turning icon while it checks, then one green / red dot and "all running" or
+  "N not ready"; open it for the per-step dots and the commands.
+
 ## v 0.0.10 (2026-12-01)
 - Clear log: a labelled "Clear log" button right next to "Log" (it was a small grey bin at the far right). It now
   empties logs/scan.log itself (asks first, not while a scan runs; the previous contents are kept once as
