@@ -6,6 +6,10 @@ Tables (database from settings.json, default cms_db):
   email_tags    which tags an email has. status: auto (set by the scan, may be replaced),
                 manual (set or confirmed by you, never touched by the scan),
                 rejected (you said "not this tag": the scan will not add it again)
+  attachments   the attachment files a scan saved to disk (see attachments.py)
+  advert_senders  senders you rate as advertisers, 0-100 % (the scan adds the ones it spots at 50 %)
+  scan_info / scan_details   every run and its summary rows
+lookup_tags and advert_senders are your settings; the others hold what the scans found.
 
 The MySQL login comes from the credentials file named in settings.json; it is never printed.
 """
@@ -22,6 +26,8 @@ DEFAULT_SETTINGS = {
     "anythingllmCredentialsFile": "anythingllm.json", "database": "cms_db", "mailboxes": [], "days": 1,
     "scheduleTimes": ["09:00", "17:00"], "llmTagging": True, "anythingllmWorkspace": "cms-tagger",
     "llmBodyChars": 2000,
+    "saveAttachments": True,                          # PDFs, spreadsheets and screenshots to disk (attachments.py)
+    "attachmentsPath": r"C:\Dev\CMS_attachments",     # outside the repo, so nothing of it is ever committed
     "summary": {},          # rules for the summary groups; see summary_groups.DEFAULTS
 }
 
@@ -129,7 +135,7 @@ CREATE TABLE IF NOT EXISTS scan_info (
   days          INT          NULL,
   mailboxes     TEXT         NULL,
   tagging       TINYINT      NOT NULL DEFAULT 1,
-  status        VARCHAR(20)  NOT NULL DEFAULT 'running' COMMENT 'running, ok, failed',
+  status        VARCHAR(20)  NOT NULL DEFAULT 'running' COMMENT 'running, stopping, ok, failed, stopped',
   emails_read   INT          NOT NULL DEFAULT 0,
   emails_new    INT          NOT NULL DEFAULT 0,
   emails_tagged INT          NOT NULL DEFAULT 0,
@@ -183,6 +189,35 @@ CREATE TABLE IF NOT EXISTS email_tags (
   KEY ix_tag (tag_id, status),
   CONSTRAINT fk_email_tags_email FOREIGN KEY (email_id) REFERENCES emails (id) ON DELETE CASCADE,
   CONSTRAINT fk_email_tags_tag   FOREIGN KEY (tag_id)   REFERENCES lookup_tags (id)
+) DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci
+"""
+
+ADVERT_SENDERS = """
+CREATE TABLE IF NOT EXISTS advert_senders (
+  id          INT UNSIGNED     NOT NULL AUTO_INCREMENT PRIMARY KEY,
+  sender      VARCHAR(190)     NOT NULL COMMENT 'an address, or @domain for everyone there (lower case)',
+  percent     TINYINT UNSIGNED NOT NULL DEFAULT 50 COMMENT '0 = not an advertiser, 100 = certainly',
+  source      VARCHAR(10)      NOT NULL DEFAULT 'user' COMMENT 'auto = spotted by the scan, user = set by you',
+  reason      VARCHAR(255)     NULL,
+  created_on  DATETIME         NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_on  DATETIME         NULL ON UPDATE CURRENT_TIMESTAMP,
+  UNIQUE KEY uq_sender (sender)
+) DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci
+"""
+
+ATTACHMENTS = """
+CREATE TABLE IF NOT EXISTS attachments (
+  id          BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+  email_id    BIGINT UNSIGNED NOT NULL,
+  file_name   VARCHAR(255)    NOT NULL,
+  kind        VARCHAR(10)     NOT NULL COMMENT 'pdf, excel or picture',
+  size_bytes  BIGINT UNSIGNED NOT NULL,
+  sha256      CHAR(64)        NOT NULL COMMENT 'the same content is saved to disk once',
+  saved_path  VARCHAR(600)    NOT NULL,
+  created_on  DATETIME        NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  UNIQUE KEY uq_email_file (email_id, sha256),
+  KEY ix_sha (sha256),
+  CONSTRAINT fk_attachments_email FOREIGN KEY (email_id) REFERENCES emails (id) ON DELETE CASCADE
 ) DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci
 """
 
@@ -250,7 +285,7 @@ def ensure_tables(conn):
     cur = conn.cursor()
     before = _columns(cur, "emails")
     _upgrade_emails(cur)
-    for sql in (EMAILS, LOOKUP_TAGS, EMAIL_TAGS, SCAN_INFO, SCAN_DETAILS):
+    for sql in (EMAILS, LOOKUP_TAGS, EMAIL_TAGS, SCAN_INFO, SCAN_DETAILS, ADVERT_SENDERS, ATTACHMENTS):
         cur.execute(sql)
     cols = _columns(cur, "scan_details")
     for name, spec in (("fix", "VARCHAR(500) NULL AFTER text"), ("trace", "TEXT NULL AFTER fix")):
@@ -364,7 +399,7 @@ def _lines(text):
     return [p.strip().lower() for p in (text or "").replace(";", "\n").replace(",", "\n").splitlines() if p.strip()]
 
 
-def emails_to_tag(conn, account=None, limit=5000):
+def emails_to_tag(conn, account=None, limit=50000):
     cur = conn.cursor()
     sql = ("SELECT id, from_name, from_email, to_recipients, subject, body, attachment_names, duplicate_of "
            "FROM emails WHERE tagged_at IS NULL")
@@ -402,8 +437,12 @@ def start_scan_info(conn, source, mode, days=None, mailboxes=None, tagging=True)
     cur = conn.cursor()
     cur.execute("INSERT INTO scan_info (started_at, source, mode, days, mailboxes, tagging) VALUES (NOW(), %s, %s, %s, %s, %s)",
                 (source[:20], mode[:20], days, "; ".join(mailboxes or []), 1 if tagging else 0))
+    scan_id = cur.lastrowid
+    # held while this run's connection lives: how the page tells a live run from one that was closed or crashed
+    cur.execute(f"SELECT GET_LOCK({RUN_LOCK}, 0)", (scan_id,))
+    cur.fetchone()
     conn.commit()
-    return cur.lastrowid
+    return scan_id
 
 
 def add_scan_detail(conn, scan_id, kind, label=None, value=None, text=None, email_id=None, fix=None, trace=None):
@@ -421,6 +460,54 @@ def finish_scan_info(conn, scan_id, status, emails_read=0, emails_new=0, emails_
                 "emails_tagged = %s, important = %s, message = %s WHERE id = %s",
                 (status, emails_read, emails_new, emails_tagged, important, (message or "")[:500], scan_id))
     conn.commit()
+    cur.execute(f"SELECT RELEASE_LOCK({RUN_LOCK})", (scan_id,))
+    cur.fetchone()
+
+
+# ---------------------------------------------------------------- running and stopping runs
+
+RUN_LOCK = "CONCAT('cms_scan.', DATABASE(), '.', %s)"      # a MySQL named lock per run, per database
+
+
+def open_runs(conn):
+    """The runs not finished yet: [{"id", "status": running or stopping, "alive": its process still holds on}]."""
+    conn.commit()                                           # see what other processes have written since
+    cur = conn.cursor()
+    cur.execute(f"SELECT id, status, IS_USED_LOCK({RUN_LOCK.replace('%s', 'scan_info.id')}) IS NOT NULL FROM scan_info "
+                "WHERE status IN ('running', 'stopping') ORDER BY id")
+    return [{"id": r[0], "status": r[1], "alive": bool(r[2])} for r in cur.fetchall()]
+
+
+def close_run(conn, scan_id, message):
+    """Marks an unfinished run as stopped (when its own process cannot do that any more)."""
+    cur = conn.cursor()
+    cur.execute("UPDATE scan_info SET status = 'stopped', finished_at = NOW(), message = %s "
+                "WHERE id = %s AND status IN ('running', 'stopping')", (message[:500], scan_id))
+    conn.commit()
+
+
+def request_stop(conn):
+    """'Stop': asks the live runs to end themselves, and closes the ones that are no longer running.
+    Returns (asked, closed)."""
+    asked = closed = 0
+    for run in open_runs(conn):
+        if run["alive"]:
+            conn.cursor().execute("UPDATE scan_info SET status = 'stopping' WHERE id = %s AND status = 'running'",
+                                  (run["id"],))
+            conn.commit()
+            asked += 1
+        else:
+            close_run(conn, run["id"], "it was no longer running")
+            closed += 1
+    return asked, closed
+
+
+def stop_requested(conn, scan_id):
+    conn.commit()
+    cur = conn.cursor()
+    cur.execute("SELECT status FROM scan_info WHERE id = %s", (scan_id,))
+    row = cur.fetchone()
+    return bool(row) and row[0] != "running"
 
 
 SCAN_KEYS = ["id", "started_at", "finished_at", "source", "mode", "days", "mailboxes", "tagging", "status",
@@ -441,6 +528,7 @@ SUMMARY_KEYS = ["id", "account", "received_at", "from_name", "from_email", "subj
 def _with_tags(conn, rows):
     """Rows of SUMMARY_KEYS as dicts with tags (rejected ones left out), tag_names and rejected_tags."""
     emails = [dict(zip(SUMMARY_KEYS, r)) for r in rows]
+    mark_adverts(conn, emails)
     tags = tags_for(conn, [e["id"] for e in emails])
     for e in emails:
         mine = tags.get(e["id"], [])
@@ -474,6 +562,118 @@ def summary_emails(conn, scan):
                 "AND received_at >= %s - INTERVAL %s DAY AND received_at <= %s ORDER BY received_at DESC",
                 accounts + [scan["started_at"], int(scan["days"] or 1), scan["started_at"]])
     return _with_tags(conn, cur.fetchall())
+
+
+def range_emails(conn, first, last):
+    """All held emails received from `first` to `last` (dates, both included), for the results by date."""
+    cur = conn.cursor()
+    cur.execute(f"SELECT {', '.join(SUMMARY_KEYS)} FROM emails WHERE received_at >= %s "
+                "AND received_at < %s + INTERVAL 1 DAY ORDER BY received_at DESC", (first, last))
+    return _with_tags(conn, cur.fetchall())
+
+
+def another_scan_running(conn):
+    """True when a run is still going (e.g. a long 90-day scan). One that was closed or crashed does not count."""
+    return any(run["alive"] for run in open_runs(conn))
+
+
+# ---------------------------------------------------------------- advert senders
+
+def add_advert_sender(conn, address, reason, percent=50):
+    """The scan spotted an advert: the sender goes on the list at 50 %. Returns 1 when it is new, 0 when it was
+    already there (your own rating is never changed)."""
+    cur = conn.cursor()
+    n = cur.execute("INSERT IGNORE INTO advert_senders (sender, percent, source, reason) VALUES (%s, %s, 'auto', %s)",
+                    ((address or "").strip().lower()[:190], percent, (reason or "")[:255]))
+    conn.commit()
+    return 1 if n else 0
+
+
+def percent_for(address, ratings):
+    """The rating of this address: its own line, else its @domain line, else None."""
+    address = (address or "").strip().lower()
+    if address in ratings:
+        return ratings[address]
+    return ratings.get("@" + address.rsplit("@", 1)[-1]) if "@" in address else None
+
+
+def mark_adverts(conn, emails):
+    """Sets e["advert"] (the sender's rating or None) on each email dict."""
+    cur = conn.cursor()
+    cur.execute("SELECT sender, percent FROM advert_senders")
+    ratings = dict(cur.fetchall())
+    for e in emails:
+        e["advert"] = percent_for(e.get("from_email"), ratings)
+    return emails
+
+
+def list_adverts(conn):
+    cur = conn.cursor()
+    cur.execute("SELECT a.id, a.sender, a.percent, a.source, a.reason, "
+                "(SELECT COUNT(*) FROM emails e WHERE IF(LEFT(a.sender, 1) = '@', "
+                " RIGHT(LOWER(e.from_email), CHAR_LENGTH(a.sender)) = a.sender, e.from_email = a.sender)) "
+                "FROM advert_senders a ORDER BY a.percent DESC, a.sender")
+    keys = ["id", "sender", "percent", "source", "reason", "emails"]
+    return [dict(zip(keys, r)) for r in cur.fetchall()]
+
+
+def save_advert(conn, data):
+    sender = (data.get("sender") or "").strip().lower()
+    if "@" not in sender or " " in sender or len(sender) > 190 or len(sender) < 4:
+        raise ValueError("a sender is an email address, or @domain.com for everyone there")
+    percent = int(data.get("percent") if data.get("percent") not in (None, "") else 50)
+    if not 0 <= percent <= 100:
+        raise ValueError("the advert % is a number from 0 to 100")
+    cur = conn.cursor()
+    cur.execute("SELECT id FROM advert_senders WHERE sender = %s", (sender,))
+    other = cur.fetchone()
+    if other and other[0] != int(data.get("id") or 0):
+        raise ValueError(f"{sender} is already on the list")
+    if data.get("id"):
+        cur.execute("UPDATE advert_senders SET sender = %s, percent = %s, source = 'user' WHERE id = %s",
+                    (sender, percent, int(data["id"])))
+    else:
+        cur.execute("INSERT INTO advert_senders (sender, percent, source) VALUES (%s, %s, 'user')", (sender, percent))
+    conn.commit()
+
+
+def delete_advert(conn, advert_id):
+    cur = conn.cursor()
+    cur.execute("DELETE FROM advert_senders WHERE id = %s", (int(advert_id),))
+    conn.commit()
+
+
+# ---------------------------------------------------------------- saved attachments
+
+def attachment_hashes(conn):
+    """{sha256: path} of the files already saved."""
+    cur = conn.cursor()
+    cur.execute("SELECT sha256, saved_path FROM attachments")
+    return dict(cur.fetchall())
+
+
+def save_attachments(conn, rows):
+    """After save_emails: records the files kept for these emails (row["files"], from attachments.Keeper)."""
+    cur = conn.cursor()
+    for row in rows:
+        if not row.get("files"):
+            continue
+        cur.execute("SELECT id FROM emails WHERE account = %s AND message_id = %s", (row["account"], row["message_id"]))
+        found = cur.fetchone()
+        if not found:
+            continue
+        for f in row["files"]:
+            cur.execute("INSERT INTO attachments (email_id, file_name, kind, size_bytes, sha256, saved_path) "
+                        "VALUES (%s, %s, %s, %s, %s, %s) AS new ON DUPLICATE KEY UPDATE saved_path = new.saved_path",
+                        (found[0], f["file_name"][:255], f["kind"], f["size"], f["sha256"], f["path"][:600]))
+    conn.commit()
+
+
+def attachments_for(conn, email_id):
+    cur = conn.cursor()
+    cur.execute("SELECT file_name, kind, size_bytes, saved_path FROM attachments WHERE email_id = %s ORDER BY id",
+                (email_id,))
+    return [dict(zip(["file_name", "kind", "size", "path"], r)) for r in cur.fetchall()]
 
 
 def get_scan(conn, scan_id):
@@ -607,14 +807,27 @@ def list_emails(conn, account="", tag_id="", search="", limit=200, offset=0):
     total = cur.fetchone()[0]
     cur.execute(f"SELECT e.id, e.account, e.received_at, e.sent_on, e.from_name, e.from_email, e.subject, "
                 f"e.attachment_count, e.folder, e.important, e.important_why, e.also_in FROM emails e WHERE {' AND '.join(where)} "
-                f"ORDER BY e.received_at DESC LIMIT %s OFFSET %s", args + [int(limit), int(offset)])
+                f"ORDER BY e.received_at DESC, e.id DESC LIMIT %s OFFSET %s", args + [int(limit), int(offset)])
     keys = ["id", "account", "received_at", "sent_on", "from_name", "from_email", "subject", "attachment_count", "folder",
             "important", "important_why", "also_in"]
     rows = [dict(zip(keys, r)) for r in cur.fetchall()]
+    mark_adverts(conn, rows)
     tags = tags_for(conn, [r["id"] for r in rows])
     for r in rows:
         r["tags"] = tags.get(r["id"], [])
     return total, rows
+
+
+def page_of(conn, email_id, size):
+    """The list offset (no filters) of the page that holds this email."""
+    cur = conn.cursor()
+    cur.execute("SELECT received_at FROM emails WHERE id = %s", (email_id,))
+    row = cur.fetchone()
+    if not row or row[0] is None:
+        return 0
+    cur.execute("SELECT COUNT(*) FROM emails WHERE received_at > %s OR (received_at = %s AND id > %s)",
+                (row[0], row[0], email_id))
+    return cur.fetchone()[0] // size * size
 
 
 def tags_for(conn, email_ids):
@@ -643,7 +856,9 @@ def get_email(conn, email_id):
     if not row:
         return None
     email = dict(zip(keys, row))
+    mark_adverts(conn, [email])
     email["tags"] = tags_for(conn, [email_id]).get(email_id, [])
+    email["files"] = attachments_for(conn, email_id)
     return email
 
 

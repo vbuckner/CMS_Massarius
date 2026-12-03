@@ -57,10 +57,12 @@ function showTab(name) {
 }
 document.querySelectorAll(".tabs button").forEach((b) => b.addEventListener("click", () => showTab(b.dataset.tab)));
 
-// Settings sub menu (Tags for now; more items can be added the same way)
+// Settings sub menu (more items can be added the same way)
 document.querySelectorAll(".subtabs button").forEach((b) => b.addEventListener("click", () => {
   document.querySelectorAll(".subtabs button").forEach((x) => x.classList.toggle("active", x === b));
   document.querySelectorAll(".subtab").forEach((s) => { s.hidden = s.id !== "sub-" + b.dataset.sub; });
+  // scans add senders, so read the list again - unless a line still has unsaved changes
+  if (b.dataset.sub === "adverts" && !document.querySelector("#a-rows tr.dirty")) loadAdverts();
 }));
 
 // ------------------------------------------------ info + filters
@@ -93,12 +95,16 @@ async function loadInfo() {
 // ------------------------------------------------ scan summary (Emails tab)
 async function loadScans() {
   const pick = $("#sum-pick"), keep = pick.value;
-  const scans = await api("/api/scans?days=14").catch(() => null);
+  const scans = await api("/api/scans?days=2").catch(() => null);
   if (!scans) return;
-  pick.replaceChildren(el("option", { value: "" }, scans.length ? "Choose a scan from the last two weeks..." : "No scans in the last two weeks"),
+  pick.replaceChildren(el("option", { value: "" }, scans.length ? "Choose a scan from the last two days..." : "No scans in the last two days"),
     ...scans.map((s) => el("option", { value: s.id }, scanLabel(s))));
   pick.value = keep;
 }
+// the date boxes (calendar pop-up) start on the last seven days, in local time
+function isoDay(d) { return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`; }
+$("#sum-to").value = isoDay(new Date());
+$("#sum-from").value = isoDay(new Date(Date.now() - 6 * 86400000));
 function scanLabel(s) {
   const days = `${s.days} day${s.days === 1 ? "" : "s"}`;
   const what = s.mode === "scan" ? `${days}, ${s.emails_new} new`
@@ -107,13 +113,25 @@ function scanLabel(s) {
   const status = s.status === "ok" ? "" : ` [${s.status}]`;
   return `${short(s.started_at)}  ${s.source}  ${what}${imp}${status}`;
 }
-$("#sum-pick").addEventListener("change", async () => {
-  const id = $("#sum-pick").value, box = $("#sum-body");
-  if (!id) { box.hidden = true; return; }
-  box.hidden = false;
+// both ways of choosing refresh the same box in the background; only the latest request is shown
+let summaryAsk = 0;
+async function showInSummary(path, render) {
+  const box = $("#sum-body"), mine = ++summaryAsk;
   box.replaceChildren(el("p", { class: "muted" }, "Loading..."));
-  try { renderSummary(await api("/api/scans/" + id)); }
-  catch (err) { box.replaceChildren(el("p", { class: "error" }, err.message)); }
+  try {
+    const data = await api(path);
+    if (mine === summaryAsk) { render(data); box.scrollTop = 0; }
+  } catch (err) {
+    if (mine === summaryAsk) box.replaceChildren(el("p", { class: "error" }, err.message));
+  }
+}
+$("#sum-pick").addEventListener("change", () => {
+  const id = $("#sum-pick").value;
+  if (id) showInSummary("/api/scans/" + id, renderSummary);
+});
+$("#sum-show").addEventListener("click", () => {
+  $("#sum-pick").value = "";
+  showInSummary("/api/range?" + new URLSearchParams({ from: $("#sum-from").value, to: $("#sum-to").value }), renderRange);
 });
 // contract amendments (listed) and money actions (highlighted) of one email
 function findingLines(e) {
@@ -122,6 +140,37 @@ function findingLines(e) {
     (e.amendments || []).map((a) => el("div", { class: "amend" }, "Amendment: " + a))].flat();
 }
 function alsoIn(e) { return e.also_in ? el("div", { class: "also" }, "also in: " + e.also_in) : null; }
+function advertMark(e) {
+  return e.advert ? el("span", { class: "advert-mark", title: "Settings > Adverts" }, `advert ${e.advert}%`) : null;
+}
+
+// the fold-out groups of a summary; click an email to open it below
+function groupBlocks(groups) {
+  const row = (e) => el("tr", { class: "clickable", title: "Show this email", onclick: () => showEmail(e.id) },
+    el("td", {}, (e.tags || []).map((t) => chip(t, e.id, false))),
+    el("td", { class: "when" }, short(e.received_at)),
+    el("td", { class: "acct" }, e.account, alsoIn(e)),
+    el("td", { title: e.from_email || "" }, e.from_name || e.from_email || ""),
+    el("td", {}, e.important ? el("span", { class: "imp", title: e.important_why || "looks important" }, "!") : null,
+      advertMark(e), e.subject || "(no subject)",
+      e.important && e.important_why ? el("div", { class: "why" }, e.important_why) : null,
+      findingLines(e)));
+  return groups.map((g, i) => el("details", { class: "grp" + (i % 2 ? " alt" : ""), open: g.open },
+    el("summary", {}, g.title, el("span", { class: "n" }, String(g.emails.length))),
+    el("table", {}, g.emails.map(row))));
+}
+
+function renderRange(r) {
+  const shown = r.groups.reduce((n, g) => n + g.emails.length, 0);
+  const important = r.groups.reduce((n, g) => n + g.emails.filter((e) => e.important).length, 0);
+  const copies = r.emails - shown;
+  const parts = [
+    el("div", { class: "summary-meta" }, `Received ${r.from} to ${r.to}: ${shown} email(s)` +
+      (copies ? `, ${copies} more are copies in another mailbox` : "") + (important ? `, ${important} look important (!)` : "")),
+    ...groupBlocks(r.groups),
+    shown ? null : el("div", { class: "muted" }, "No emails held for those dates.")];
+  $("#sum-body").replaceChildren(...parts.filter(Boolean));
+}
 
 function renderSummary(s) {
   // Top: when / who / counts and any errors. Below: the run's new emails in groups (My account open, the rest
@@ -134,14 +183,6 @@ function renderSummary(s) {
   const meta = [`Started ${short(s.started_at)}`, s.finished_at ? `finished ${short(s.finished_at)}` : "still running",
     `by ${s.source}`, s.mode === "scan" ? `${s.days} day(s) back` : s.mode === "summary" ? `summary of the emails held, ${s.days} day(s) back` : s.mode,
     `status ${s.status}`].join(" · ");
-  const row = (e) => el("tr", { class: "clickable", title: "Show this email", onclick: () => showEmail(e.id) },
-    el("td", {}, (e.tags || []).map((t) => chip(t, e.id, false))),
-    el("td", { class: "when" }, short(e.received_at)),
-    el("td", { class: "acct" }, e.account, alsoIn(e)),
-    el("td", { title: e.from_email || "" }, e.from_name || e.from_email || ""),
-    el("td", {}, e.important ? el("span", { class: "imp", title: e.important_why || "looks important" }, "!") : null,
-      e.subject || "(no subject)", e.important && e.important_why ? el("div", { class: "why" }, e.important_why) : null,
-      findingLines(e)));
   const parts = [
     el("div", { class: "summary-meta" }, meta),
     s.mailboxes ? el("div", { class: "summary-meta muted" }, "Mailboxes: " + s.mailboxes) : null,
@@ -155,9 +196,7 @@ function renderSummary(s) {
       d.fix ? el("div", { class: "fix" }, "What to do: " + d.fix) : null,
       d.trace ? el("details", {}, el("summary", {}, "details"), el("pre", {}, d.trace)) : null))] : null,
     notes.length ? notes.map((d) => el("div", { class: "muted" }, `${d.label}: ${d.text}${d.fix ? " - " + d.fix : ""}`)) : null,
-    groups.map((g, i) => el("details", { class: "grp" + (i % 2 ? " alt" : ""), open: g.open },
-      el("summary", {}, g.title, el("span", { class: "n" }, String(g.emails.length))),
-      el("table", {}, g.emails.map(row)))),
+    groupBlocks(groups),
     !groups.length && tags.length ? [el("h4", {}, `Tags given in this run (${s.emails_tagged} emails tagged)`),
       el("div", {}, tags.map((d) => el("span", { class: "count-chip" }, `${d.label} ${d.value}`)))] : null,
     !groups.length && s.mode === "scan" && s.status !== "running" ? el("div", { class: "muted" }, "No new emails in this run.") : null];
@@ -177,43 +216,52 @@ function chip(t, emailId, withActions) {
   return node;
 }
 
-function showList() {
-  state.emailsShown = true;
-  $("#e-split").hidden = false;
-  return loadEmails();
-}
-
 let searchTimer = null;
-async function loadEmails() {
+async function loadEmails(around) {              // around: an email id - load the page that holds it
   const q = new URLSearchParams({ account: $("#f-account").value, tag: $("#f-tag").value, q: $("#f-search").value.trim(), limit: PAGE, offset: state.offset });
+  if (around) q.set("around", around);
   try {
     const data = await api("/api/emails?" + q);
     state.total = data.total;
+    state.offset = data.offset;
     $("#e-count").textContent = data.total ? `${state.offset + 1}-${state.offset + data.emails.length} of ${data.total}` : "no emails";
-    $("#e-rows").replaceChildren(...data.emails.map((e) => el("tr", { class: e.id === state.selected ? "selected" : "", onclick: () => openDetail(e.id) },
+    $("#e-rows").replaceChildren(...data.emails.map((e) => el("tr", { class: e.id === state.selected ? "selected" : "", "data-id": e.id, onclick: () => openDetail(e.id) },
       el("td", {}, e.tags.filter((t) => t.status !== "rejected").map((t) => chip(t, e.id, false))),
       el("td", {}, short(e.received_at)),
       el("td", { class: "acct" }, e.account, alsoIn(e)),
       el("td", { title: e.from_email || "" }, e.from_name || e.from_email || ""),
       el("td", {}, e.important ? el("span", { class: "imp", title: e.important_why || "looks important" }, "!") : null,
-        (e.subject || "(no subject)") + (e.attachment_count ? " 📎" : "")))));
+        advertMark(e), (e.subject || "(no subject)") + (e.attachment_count ? " 📎" : "")))));
     $("#e-prev").disabled = state.offset === 0;
     $("#e-next").disabled = state.offset + PAGE >= state.total;
   } catch (err) { $("#e-rows").replaceChildren(el("tr", {}, el("td", { colspan: 5, class: "error" }, err.message))); }
 }
+function showList(around) {
+  state.emailsShown = true;
+  $("#e-split").hidden = false;
+  $("#e-box").classList.add("open");             // from now on a 600px box: the list and the preview scroll inside it
+  return loadEmails(around);
+}
 ["#f-account", "#f-tag"].forEach((s) => $(s).addEventListener("change", () => { state.offset = 0; showList(); }));
 $("#f-search").addEventListener("input", () => { clearTimeout(searchTimer); searchTimer = setTimeout(() => { state.offset = 0; showList(); }, 300); });
 $("#e-show").addEventListener("click", () => { state.offset = 0; showList(); });
-$("#e-prev").addEventListener("click", () => { state.offset = Math.max(0, state.offset - PAGE); loadEmails(); });
-$("#e-next").addEventListener("click", () => { state.offset += PAGE; loadEmails(); });
+$("#e-prev").addEventListener("click", () => { state.offset = Math.max(0, state.offset - PAGE); $("#e-list").scrollTop = 0; loadEmails(); });
+$("#e-next").addEventListener("click", () => { state.offset += PAGE; $("#e-list").scrollTop = 0; loadEmails(); });
+
+// keep the selected row in view inside the list's own scroll box
+function scrollToSelected() {
+  const list = $("#e-list"), row = $("#e-rows tr.selected");
+  if (row) list.scrollTop += row.getBoundingClientRect().top - list.getBoundingClientRect().top - list.clientHeight / 3;
+}
 
 async function showEmail(id) {
   $("#f-account").value = ""; $("#f-tag").value = ""; $("#f-search").value = "";   // filters back to all
   state.offset = 0;
   state.selected = id;
-  await showList();
-  openDetail(id);
-  $("#e-split").scrollIntoView({ behavior: "smooth", block: "start" });
+  await showList(id);
+  await openDetail(id);
+  scrollToSelected();
+  $("#e-box").scrollIntoView({ behavior: "smooth", block: "start" });
 }
 
 // ------------------------------------------------ email detail
@@ -254,6 +302,9 @@ async function openDetail(id) {
       el("dt", {}, "Received"), el("dd", {}, short(e.received_at)),
       el("dt", {}, "Folder"), el("dd", {}, e.folder || ""),
       e.attachment_count ? [el("dt", {}, "Attachments"), el("dd", {}, e.attachment_names)] : null,
+      e.files && e.files.length ? [el("dt", {}, "Saved files"),
+        el("dd", {}, e.files.map((f) => el("div", { class: "saved-file" }, f.path)))] : null,
+      e.advert !== null && e.advert !== undefined ? [el("dt", {}, "Advert"), el("dd", {}, `sender rated ${e.advert} %`)] : null,
       e.important ? [el("dt", {}, "Important"), el("dd", { class: "why" }, e.important_why || "yes (AnythingLLM)")] : null,
       e.also_in ? [el("dt", {}, "Also in"), el("dd", {}, e.also_in)] : null),
     el("div", { class: "findings" }, findingLines(e)),
@@ -263,13 +314,18 @@ async function openDetail(id) {
       e.open_link ? el("a", { href: e.open_link, target: "_blank", title: "Outlook marks the email as read when it opens" }, el("button", {}, "Open in Outlook")) : el("span", { class: "muted" }, "Outlook link comes with the next scan"),
       el("button", { title: "Replace the scan's tags on the next tagging run", onclick: () => api(`/api/emails/${id}/retag`, {}).then(() => alert("Queued: it is tagged again on the next scan or 'Tag untagged emails'.")).catch(showError) }, "Tag again")),
     el("div", { class: "body" }, e.body || ""));
-  if (state.emailsShown) loadEmails();
+  box.scrollTop = 0;
+  // mark the row, without reloading the list (that would lose the place you scrolled to)
+  document.querySelectorAll("#e-rows tr").forEach((tr) => tr.classList.toggle("selected", tr.dataset.id === String(id)));
 }
 
 async function setTag(emailId, tagId, action) {
   try {
     await api(`/api/emails/${emailId}/tags`, { tag_id: tagId, action });
     await openDetail(emailId);
+    const list = $("#e-list"), at = list.scrollTop;      // the tags in the row changed: reload, same place
+    await loadEmails();
+    list.scrollTop = at;
   } catch (err) { showError(err); }
 }
 
@@ -322,6 +378,53 @@ function addTagRow() {
 $("#t-add").addEventListener("click", addTagRow);
 $("#t-add-top").addEventListener("click", addTagRow);
 
+// ------------------------------------------------ settings: advert senders (same colours as the tags)
+async function loadAdverts() {
+  const data = await api("/api/adverts").catch(showError);
+  if (!data) return;
+  $("#a-threshold").textContent = data.threshold;
+  $("#a-rows").replaceChildren(...data.senders.map((a) => advertRow(a)));
+  $("#a-none").hidden = data.senders.length > 0;
+}
+
+function advertRow(a) {
+  const isNew = !a.id;
+  const sender = el("input", { value: a.sender || "", placeholder: "news@example.com or @example.com" });
+  const percent = el("input", { type: "number", min: 0, max: 100, step: 5, value: a.percent ?? 50 });
+  const save = el("button", {}, "Save");
+  const cancel = el("button", { title: isNew ? "Remove this new line" : "Undo the changes in this line" }, "Cancel");
+  const remove = isNew ? null : el("button", { title: "Take this sender off the list" }, "Remove");
+  const by = isNew ? "" : a.source === "auto" ? `the scan (${a.reason || "advert"})` : "you";
+  const row = el("tr", { class: isNew ? "dirty" : "saved" },
+    el("td", {}, sender), el("td", {}, percent), el("td", { class: "muted" }, by),
+    el("td", {}, isNew ? "" : String(a.emails)), el("td", {}, save, cancel, remove));
+  cancel.hidden = !isNew;
+  const markDirty = () => { row.classList.add("dirty"); row.classList.remove("saved"); cancel.hidden = false; };
+  [sender, percent].forEach((i) => i.addEventListener("input", markDirty));
+  cancel.addEventListener("click", () => { if (isNew) row.remove(); else row.replaceWith(advertRow(a)); });
+  save.addEventListener("click", async () => {
+    try {
+      const name = sender.value.trim().toLowerCase();
+      const list = await api("/api/adverts", { id: a.id, sender: name, percent: percent.value });
+      const saved = list.find((x) => x.sender === name);
+      if (saved) row.replaceWith(advertRow(saved));
+      $("#a-none").hidden = true;
+    } catch (err) { showError(err); }
+  });
+  if (remove) remove.addEventListener("click", async () => {
+    if (!confirm(`Remove ${a.sender} from the list? A later scan can add it again (set 0 % to prevent that).`)) return;
+    try { await api("/api/adverts/delete", { id: a.id }); row.remove(); }
+    catch (err) { showError(err); }
+  });
+  return row;
+}
+$("#a-add").addEventListener("click", () => {
+  const row = advertRow({ percent: 50 });
+  $("#a-rows").append(row);
+  row.scrollIntoView({ behavior: "smooth", block: "center" });
+  row.querySelector("input").focus({ preventScroll: true });
+});
+
 // ------------------------------------------------ scan tab
 // The log: "!! ERROR" / "!! FIX" lines in red, the "!! DETAILS >>> ... !! <<<" block folded away.
 function renderLog(lines) {
@@ -341,19 +444,18 @@ function renderLog(lines) {
   box.scrollTop = box.scrollHeight;
 }
 
-// Status circle next to "Log": grey = no run yet, orange = running, green = last run passed, red = it failed.
-// It follows the latest run in scan_info, so scheduled runs show too. A run still "running" after 3 hours
-// never finished (e.g. the PC went to sleep) and counts as failed.
+// Status circle next to "Log": grey = no run yet or stopped by you, orange = running, green = last run passed,
+// red = it failed. It follows scan_info, so scheduled runs show too. A run marked "running" whose process is gone
+// (closed, crashed, PC restarted) never finished and counts as failed.
 function runState(s) {
   const last = s.last;
   if (s.running) return { cls: "running", title: "Scanning..." };
+  if (s.alive) return { cls: "running", title: "A run is going (started by the schedule or elsewhere)" };
   if (!last) return { cls: "", title: s.dbError ? "MySQL: " + s.dbError : "No run yet" };
   const when = `${short(last.started_at)} (${last.source}, ${last.mode})`;
-  if (last.status === "running") {
-    const age = (Date.now() - new Date(String(last.started_at).replace(" ", "T"))) / 3600000;
-    if (age < 3) return { cls: "running", title: `Running since ${when}` };
+  if (last.status === "running" || last.status === "stopping")
     return { cls: "failed", title: `The run of ${when} never finished` };
-  }
+  if (last.status === "stopped") return { cls: "", title: `Last run was stopped: ${when}` };
   if (last.status === "ok") return { cls: "ok", title: `Last run passed: ${when}` };
   return { cls: "failed", title: `Last run failed: ${when}${last.message ? " - " + last.message : ""}` };
 }
@@ -375,7 +477,13 @@ async function pollScan() {
     $("#s-spinner").className = "rainbow-spinner " + shape;
   }
   $("#s-spinner").hidden = !running;
-  $("#s-state").textContent = running ? "scanning..." : "";
+  state.stopping = running && s.stopping;
+  $("#s-state").textContent = !running ? "" : state.stopping ? "stopping..." : "scanning...";
+  const stop = $("#s-stop");
+  stop.hidden = !running;
+  stop.textContent = state.stopping ? "Stop now" : "Stop";
+  stop.title = state.stopping ? "It has not ended yet: end it without waiting"
+    : "End the run after the email it is on; what has been read is kept";
   $("#s-run").disabled = $("#s-summarise").disabled = $("#s-tagnow").disabled = $("#s-retag").disabled = s.running;
   $("#s-clear").disabled = s.running;
   // a new or finished run (also a scheduled one): refresh the summary list and the counts
@@ -405,6 +513,14 @@ $("#s-clear").addEventListener("click", async (e) => {
     $("#s-log").replaceChildren();
     pollScan();
   } catch (err) { showError(err); }
+});
+$("#s-stop").addEventListener("click", async (e) => {
+  const force = !!state.stopping;
+  if (force && !confirm("End it now, without waiting? The emails read since the last save (up to 100) are not kept.")) return;
+  e.target.disabled = true;
+  try { await api("/api/scan/stop", { force }); } catch (err) { showError(err); }
+  e.target.disabled = false;
+  pollScan();
 });
 $("#s-summarise").addEventListener("click", async () => {
   try { await api("/api/summarise", { mailboxes: tickedMailboxes(), days: Number($("#s-days").value) }); pollScan(); }

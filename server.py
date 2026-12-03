@@ -3,19 +3,24 @@
 Standard library only (plus the MySQL driver and pywin32 the other modules need).
   GET  /                         the page (web/index.html)
   GET  /api/info                 version, mailboxes in settings, accounts in the table, tag list
-  GET  /api/emails?account=&tag=&q=&limit=&offset=
-  GET  /api/emails/<id>          one email with its body and tags
+  GET  /api/emails?account=&tag=&q=&limit=&offset=      (around=<id>: the page holding that email, no filters)
+  GET  /api/emails/<id>          one email with its body, tags and saved attachment files
+  GET  /api/range?from=2026-11-01&to=2026-11-30         the summary of the emails received on those dates
+  GET  /api/adverts              the advert senders;  POST /api/adverts {"id", "sender", "percent"} add or change,
+                                 POST /api/adverts/delete {"id": n}
   POST /api/emails/<id>/tags     {"tag_id": n, "action": "add" | "confirm" | "reject" | "clear"}
   POST /api/emails/<id>/retag    tag this email again on the next tagging run
   GET  /api/tags                 lookup_tags with counts;  POST /api/tags  add or change one
   POST /api/scan                 {"mailboxes": [...], "days": n, "tag": true}  starts scan.py
-  GET  /api/scan?since=n         is a scan running, the log after byte n, the latest run (status circle)
+  GET  /api/scan?since=n         is a scan running, the log after byte n, the latest run (status circle);
+                                 alive / stopping: a run (also a scheduled one) is going / was asked to stop
+  POST /api/scan/stop            {"force": false}  the Stop button; force ends the process this server started
   POST /api/tag-now              tags the emails still waiting to be tagged (no Outlook)
   GET  /api/retag-range?mailboxes=["a","b"]&days=7&mine=0   how many emails / tags "Clear tags & tag again" touches
   POST /api/retag-range          {"mailboxes": [...], "days": n, "clearMine": false}  clear those tags, tag again
   POST /api/summarise            {"mailboxes": [...], "days": n}  a new summary of the emails already held (no Outlook)
   POST /api/log/clear            empties logs/scan.log (the previous contents are kept once as scan.log.bak)
-  GET  /api/scans?days=14        the scans of the last 14 days (scan_info)
+  GET  /api/scans?days=2         the scans of the last 2 days (scan_info)
   GET  /api/scans/<id>           one scan with its summary rows (scan_details)
   GET  /open/<id>                opens that email in Outlook (a link you can use anywhere on this PC)
 """
@@ -25,6 +30,7 @@ import os
 import subprocess
 import sys
 import threading
+import time
 from datetime import date, datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -61,6 +67,33 @@ def start_scan(extra_args):
         _scan["proc"] = subprocess.Popen([sys.executable, str(cms_db.ROOT / "scan.py"), "--log", str(LOG),
                                           "--source", "page"] + extra_args,
                                          cwd=str(cms_db.ROOT), creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+
+
+def stop_scan(conn, force=False):
+    """The Stop button: asks the running run to end (it keeps what it has read). force=True ('Stop now') ends the
+    process this server started, for when it does not react."""
+    if not force:
+        asked, closed = cms_db.request_stop(conn)
+        if not asked and not closed and scan_running():
+            raise RuntimeError("the run is only just starting: press Stop again in a moment")
+        return {"asked": asked, "closed": closed}
+    if scan_running():
+        _scan["proc"].kill()
+        _scan["proc"].wait(10)
+        with LOG.open("a", encoding="utf-8") as log:
+            log.write("  stopped by you (forced)\n")
+    for _ in range(20):                      # MySQL needs a moment to see that the process is gone
+        runs = cms_db.open_runs(conn)
+        if not any(r["alive"] for r in runs):
+            break
+        time.sleep(0.25)
+    for run in runs:
+        if not run["alive"]:
+            cms_db.close_run(conn, run["id"], "stopped by you (forced)")
+    if any(r["alive"] for r in runs):
+        raise RuntimeError("this run was not started from this server, so it cannot be forced from here: it ends after "
+                           "the email it is on, or end it in Task Scheduler (CMS Massarius scan)")
+    return {"asked": 0, "closed": len(runs)}
 
 
 def log_tail(since=0, lines=400):
@@ -153,11 +186,15 @@ class Handler(BaseHTTPRequestHandler):
                 return self.ok(start_checks(settings))
             if parts[1:] == ["scan"]:
                 lines, size = log_tail(int(query.get("since", 0) or 0))
-                reply = {"running": scan_running(), "log": lines, "size": size, "last": None, "dbError": ""}
+                reply = {"running": scan_running(), "log": lines, "size": size, "last": None, "dbError": "",
+                         "alive": False, "stopping": False}
                 try:                                   # the latest run (also scheduled ones) for the status circle
                     conn = cms_db.connect(settings)
                     try:
                         cms_db.ensure_tables(conn)
+                        live = [r for r in cms_db.open_runs(conn) if r["alive"]]    # also scheduled ones
+                        reply["alive"] = bool(live)
+                        reply["stopping"] = any(r["status"] == "stopping" for r in live)
                         reply["last"] = cms_db.last_scan(conn)
                     finally:
                         conn.close()
@@ -178,10 +215,25 @@ class Handler(BaseHTTPRequestHandler):
                     emails, tags = cms_db.count_range(conn, boxes, int(query.get("days", 1)), query.get("mine") == "1")
                     return self.ok({"emails": emails, "tags": tags})
                 if parts[1:] == ["emails"]:
+                    limit = max(1, min(int(query.get("limit", 200)), 1000))
+                    offset = (cms_db.page_of(conn, int(query["around"]), limit) if query.get("around")
+                              else int(query.get("offset", 0)))
                     total, rows = cms_db.list_emails(conn, query.get("account", ""), query.get("tag", ""),
-                                                     query.get("q", ""), min(int(query.get("limit", 200)), 1000),
-                                                     int(query.get("offset", 0)))
-                    return self.ok({"total": total, "emails": rows})
+                                                     query.get("q", ""), limit, offset)
+                    return self.ok({"total": total, "offset": offset, "emails": rows})
+                if parts[1:] == ["range"]:                 # results by the date the emails were received
+                    try:
+                        first, last = date.fromisoformat(query["from"]), date.fromisoformat(query["to"])
+                    except (KeyError, ValueError):
+                        return self.fail(400, "pick a start date and an end date")
+                    if first > last:
+                        return self.fail(400, "the start date is after the end date")
+                    emails = cms_db.range_emails(conn, first, last)
+                    groups = summary_groups.build(emails, settings.get("summary"))
+                    return self.ok({"from": first, "to": last, "emails": len(emails), "groups": groups})
+                if parts[1:] == ["adverts"]:
+                    rules = dict(summary_groups.DEFAULTS, **(settings.get("summary") or {}))
+                    return self.ok({"threshold": rules["advertThreshold"], "senders": cms_db.list_adverts(conn)})
                 if len(parts) == 3 and parts[1] == "emails":
                     email = cms_db.get_email(conn, int(parts[2]))
                     if email:
@@ -303,6 +355,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.ok({"started": True})
             conn = cms_db.connect()
             try:
+                if parts[1:] == ["scan", "stop"]:
+                    return self.ok(stop_scan(conn, bool(data.get("force"))))
                 if len(parts) == 4 and parts[1] == "emails" and parts[3] == "tags":
                     cms_db.set_tag(conn, int(parts[2]), int(data["tag_id"]), data.get("action", ""))
                     return self.ok(cms_db.get_email(conn, int(parts[2]))["tags"])
@@ -312,6 +366,12 @@ class Handler(BaseHTTPRequestHandler):
                 if parts[1:] == ["tags"]:
                     cms_db.save_tag(conn, data)
                     return self.ok(cms_db.list_tags(conn))
+                if parts[1:] == ["adverts"]:
+                    cms_db.save_advert(conn, data)
+                    return self.ok(cms_db.list_adverts(conn))
+                if parts[1:] == ["adverts", "delete"]:
+                    cms_db.delete_advert(conn, data["id"])
+                    return self.ok(cms_db.list_adverts(conn))
             finally:
                 conn.close()
             return self.fail(404, "not found")

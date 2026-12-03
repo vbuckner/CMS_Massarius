@@ -37,8 +37,23 @@
   <section id="tab-settings" class="tab" hidden>
     <nav class="subtabs">
       <button data-sub="tags" class="active">Tags</button>
+      <button data-sub="adverts">Adverts</button>
       <button data-sub="display">Display</button>
     </nav>
+    <div id="sub-adverts" class="subtab" hidden>
+      <div class="tags-top">
+        <p class="muted">Who you rate as an advertiser, 0 to 100 %. A sender the scan reads as advertising is added at
+          50 %; your own figure is never changed. From <b id="a-threshold">50</b> % their emails are grouped under
+          "Adverts" at the bottom of a summary. Set <b>0 %</b> for "not an advert": a removed line can be added again
+          by a later scan. A sender is an address, or @domain.com for everyone there.</p>
+        <button id="a-add" class="add-tag">Add a sender</button>
+      </div>
+      <table class="list tags-table adverts-table">
+        <thead><tr><th>Sender</th><th>Advert %</th><th>Added by</th><th>Emails held</th><th></th></tr></thead>
+        <tbody id="a-rows"></tbody>
+      </table>
+      <p id="a-none" class="muted" hidden>No senders yet: the next scan adds the ones it reads as advertising.</p>
+    </div>
     <div id="sub-display" class="subtab" hidden>
       <div class="display-box">
         <h3>Colours</h3>
@@ -51,7 +66,8 @@
     <div id="sub-tags" class="subtab">
     <div class="tags-top">
       <p class="muted">The scan tags new emails with these rules, then asks AnythingLLM (local Qwen) to pick from the same list.
-        Sender patterns: part of the sender address, one per line. Keywords: looked for in the subject, one per line.</p>
+        Sender patterns: part of the sender address, one per line. Keywords: looked for in the subject, one per line.
+        <b>internal</b> is different: only the sender's address decides it (e.g. @massarius.com), never AnythingLLM.</p>
       <button id="t-add-top" class="add-tag">Add a tag</button>
     </div>
     <table class="list tags-table">
@@ -85,10 +101,12 @@
           <div class="buttons">
             <button id="s-run" class="primary" title="Read the ticked mailboxes in Outlook for the days back, store and tag the new emails">Scan now</button>
             <button id="s-summarise" title="No Outlook: a new summary of the emails already held for the ticked mailboxes and days back, with their current tags">Summarise</button>
+            <button id="s-stop" class="stop" type="button" hidden>Stop</button>
           </div>
           <p class="muted"><b>Scan now</b> reads Outlook; <b>Summarise</b> only remakes the summary from the emails already
             held (current tags), for the ticked mailboxes and days back. Both end up in the summary list on the Emails tab.
-            The scheduled task scans every day (scripts/schedule_scan.ps1).</p>
+            The scheduled task scans every day (scripts/schedule_scan.ps1). While a run is going the log shows how far
+            it is, and <b>Stop</b> ends it after the email it is on: what has been read is kept.</p>
         </div>
       </div>
 
@@ -128,27 +146,36 @@
     <div class="summary-box">
       <div class="summary-head">
         <h3>Scan summary</h3>
-        <select id="sum-pick"><option value="">Choose a scan from the last two weeks...</option></select>
+        <select id="sum-pick"><option value="">Choose a scan from the last two days...</option></select>
+        <span class="range">
+          <label>From <input id="sum-from" type="date"></label>
+          <label>To <input id="sum-to" type="date"></label>
+          <button id="sum-show" title="The emails received on these dates (both included), grouped like a summary">Show results</button>
+        </span>
       </div>
-      <div id="sum-body" class="summary-body" hidden></div>
+      <div id="sum-body" class="summary-body">
+        <p class="muted">Choose one of the recent scans, or two dates (by the day the email was received) and "Show results".</p>
+      </div>
     </div>
 
-    <div class="filters">
-      <select id="f-account"><option value="">All accounts</option></select>
-      <select id="f-tag"><option value="">All tags</option></select>
-      <input id="f-search" type="search" placeholder="Search subject or sender">
-      <button id="e-show">Show emails</button>
-      <span id="e-count" class="muted"></span>
-    </div>
-    <div id="e-split" class="split" hidden>
-      <div class="list-wrap">
-        <table class="list">
-          <thead><tr><th>Tags</th><th>Received</th><th>Account</th><th>From</th><th>Subject</th></tr></thead>
-          <tbody id="e-rows"></tbody>
-        </table>
-        <div class="pager"><button id="e-prev">&larr; Newer</button><button id="e-next">Older &rarr;</button></div>
+    <div id="e-box" class="results-box">
+      <div class="filters">
+        <select id="f-account"><option value="">All accounts</option></select>
+        <select id="f-tag"><option value="">All tags</option></select>
+        <input id="f-search" type="search" placeholder="Search subject or sender">
+        <button id="e-show">Show emails</button>
+        <span id="e-count" class="muted"></span>
       </div>
-      <aside id="detail" class="detail" hidden></aside>
+      <div id="e-split" class="split" hidden>
+        <div id="e-list" class="list-wrap">
+          <table class="list">
+            <thead><tr><th>Tags</th><th>Received</th><th>Account</th><th>From</th><th>Subject</th></tr></thead>
+            <tbody id="e-rows"></tbody>
+          </table>
+          <div class="pager"><button id="e-prev">&larr; Newer</button><button id="e-next">Older &rarr;</button></div>
+        </div>
+        <aside id="detail" class="detail" hidden></aside>
+      </div>
     </div>
   </section>
 </main>

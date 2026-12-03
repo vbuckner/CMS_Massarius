@@ -24,6 +24,14 @@ def is_elevated():
         return False
 
 
+def how_long(seconds):
+    """'40 s', '12 min' or '2 h 05 min', for the progress lines."""
+    if seconds < 90:
+        return f"{int(seconds)} s"
+    minutes = round(seconds / 60)
+    return f"{minutes} min" if minutes < 90 else f"{minutes // 60} h {minutes % 60:02d} min"
+
+
 def _mysql_code(err):
     args = getattr(err, "args", ())
     return args[0] if args and isinstance(args[0], int) else None

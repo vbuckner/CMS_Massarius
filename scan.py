@@ -16,6 +16,8 @@
     python scan.py --source schedule                 # who started it: schedule, page or cli (default)
 
 Emails already in the table are refreshed in place (same row id), so their tags stay.
+Emails are saved in batches while a mailbox is read, with a progress line for the log. "Stop" on the page sets the
+run to 'stopping' in scan_info; the run ends after the email it is on and keeps what it has.
 Every run (not a dry run) is recorded in scan_info, with its summary rows in scan_details: per account,
 per tag, the emails AnythingLLM thinks are important, and errors. The page shows them on the Emails tab.
 The run keeps track of the step it is on ("opening Outlook", "reading Massarius | Finance: Postvak IN",
@@ -24,9 +26,11 @@ Only counts are printed: no subjects, senders or bodies.
 """
 import argparse
 import sys
+import time
 from datetime import datetime
 from pathlib import Path
 
+import attachments
 import cms_db
 import diagnose
 import outlook_reader
@@ -46,12 +50,55 @@ def say(text):
     print("  " + text, flush=True)
 
 
+def stopper(conn, scan_id):
+    """stop() -> True once Stop was pressed on the page. MySQL is asked at most once a second (now=True: always)."""
+    state = {"yes": False, "asked": 0.0}
+
+    def stop(now=False):
+        if conn is None or state["yes"]:
+            return state["yes"]
+        if now or time.monotonic() - state["asked"] >= 1:
+            state["asked"] = time.monotonic()
+            state["yes"] = cms_db.stop_requested(conn, scan_id)
+            if state["yes"]:
+                say("stop asked: ending the run, keeping what has been read")
+        return state["yes"]
+
+    return stop
+
+
+def reading_progress(account):
+    """progress() for outlook_reader.read_mailbox: lines for the log (counts and folder names only)."""
+    started = {"at": time.time()}
+
+    def progress(done, total, path, kept):
+        if not done:
+            started["at"] = time.time()
+            say(f"{account}: {total} items to read in {path} folder(s)")
+            return
+        spent = time.time() - started["at"]
+        left = f", about {diagnose.how_long(spent / done * (total - done))} left" if total > done else ""
+        say(f"  {done} of {total} read" + (f", {kept} saved" if kept else "")
+            + f" ({diagnose.how_long(spent)}{left})")
+
+    return progress
+
+
+def waiting_text(conn):
+    n = cms_db.waiting_count(conn)
+    return f"; {n} email(s) wait for tags - use 'Tag waiting emails'" if n else ""
+
+
 def record_tagging(conn, scan_id, summary):
     step("writing the tagging summary to MySQL")
     for tag, n in sorted(summary["per_tag"].items(), key=lambda kv: (-kv[1], kv[0])):
         cms_db.add_scan_detail(conn, scan_id, "tag", tag, n)
     for email_id, why in summary["important"]:
         cms_db.add_scan_detail(conn, scan_id, "important", None, None, why, email_id)
+    if summary["adverts"]:
+        cms_db.add_scan_detail(conn, scan_id, "note", "Adverts", summary["adverts"],
+                               f"{summary['adverts']} new sender(s) added to the advert list at 50 %",
+                               fix="Check them under Settings > Adverts.")
     if summary["tagged"] and not summary["llm_used"]:
         cms_db.add_scan_detail(conn, scan_id, "note", "AnythingLLM", None, "not used: tagged by rules only",
                                fix="Open AnythingLLM (and check its API key file) so the next scan uses it too.")
@@ -100,10 +147,13 @@ def run_tag_only(args, settings):
                   f"mailbox(es)" + (" (your own tags too)" if args.clear_mine else " (your own tags kept)"))
         elif args.retag:
             print(f"retag: {cms_db.queue_retag(conn, args.retag)} emails queued ({args.retag})")
-        summary = tagger.tag_new_emails(conn, settings, say=say, step=step)
+        stop = stopper(conn, scan_id)
+        summary = tagger.tag_new_emails(conn, settings, say=say, step=step, stop=stop)
         record_tagging(conn, scan_id, summary)
-        cms_db.finish_scan_info(conn, scan_id, "ok", emails_tagged=summary["tagged"],
-                                important=len(summary["important"]))
+        stopped = stop(now=True)
+        cms_db.finish_scan_info(conn, scan_id, "stopped" if stopped else "ok", emails_tagged=summary["tagged"],
+                                important=len(summary["important"]),
+                                message="stopped by you" + waiting_text(conn) if stopped else "")
     except Exception as err:
         finish_failed(conn, scan_id, error_detail(conn, scan_id, err))
         conn.close()
@@ -159,47 +209,78 @@ def run(args, settings):
     mailboxes = args.mailbox or settings["mailboxes"]
     days = args.days or settings["days"]
     print(f"scan: {len(mailboxes)} mailbox(es), last {days} day(s)" + (" (dry run)" if args.dry_run else ""))
-    conn, scan_id = None, None
+    conn, scan_id, keeper = None, None, None
     if not args.dry_run:
         step("connecting to MySQL")
         conn = cms_db.connect(settings)
         cms_db.ensure_tables(conn)
+        if args.source == "schedule" and cms_db.another_scan_running(conn):
+            print("scan: skipped - another scan is still running (the scheduled one waits for its next time)")
+            conn.close()
+            return 0
         scan_id = cms_db.start_scan_info(conn, args.source, "scan", days, mailboxes, not args.no_tag)
+        if settings.get("saveAttachments"):
+            keeper = attachments.Keeper(settings["attachmentsPath"], cms_db.attachment_hashes(conn))
     failed, read_total, new_total, summary = 0, 0, 0, None
+    stop, stopped = stopper(conn, scan_id), False
+
+    def save_batch(rows, counts):
+        """One batch of a mailbox into MySQL, while the mailbox is still being read."""
+        reading = STEP["now"]
+        step(f"saving {rows[0]['account']} to MySQL")
+        for r in rows:
+            r["scan_id"] = scan_id
+        new, refreshed = cms_db.save_emails(conn, rows)
+        cms_db.save_attachments(conn, rows)
+        counts["new"] += new
+        counts["refreshed"] += refreshed
+        step(reading)                       # only when it worked: an error keeps "saving ..." as its step
+
     try:
         step("opening Outlook")
         ns = outlook_reader.outlook()
         for name in mailboxes:
+            if stop(now=True):
+                break
+            counts = {"new": 0, "refreshed": 0}
             try:
                 step(f"opening mailbox {name} in Outlook")
                 account, rows, skipped, per_folder = outlook_reader.read_mailbox(
                     name, days, ns, say=(lambda text: print("    " + text, flush=True)) if args.verbose else None,
-                    step=step)
+                    step=step, keeper=keeper, progress=reading_progress(name), stop=stop,
+                    save=None if conn is None else lambda batch: save_batch(batch, counts))
                 folders = ", ".join(f"{path} {count}" for path, count in per_folder if count)
                 print(f"  {account}: {len(rows)} emails ({folders or 'none'}; {skipped} non-email items skipped)")
                 read_total += len(rows)
                 if conn is not None:
-                    step(f"saving {account} to MySQL")
-                    new, refreshed = 0, 0
-                    if rows:
-                        for r in rows:
-                            r["scan_id"] = scan_id
-                        new, refreshed = cms_db.save_emails(conn, rows)
-                        print(f"    saved: {new} new, {refreshed} refreshed")
-                    new_total += new
-                    cms_db.add_scan_detail(conn, scan_id, "account", account, new,
-                                           f"{len(rows)} read: {new} new, {refreshed} refreshed")
+                    text = f"{len(rows)} read: {counts['new']} new, {counts['refreshed']} refreshed"
+                    print(f"    saved: {counts['new']} new, {counts['refreshed']} refreshed")
+                    cms_db.add_scan_detail(conn, scan_id, "account", account, counts["new"],
+                                           text + (" - stopped before the end" if stop(now=True) else ""))
             except Exception as err:
                 failed += 1
                 error_detail(conn, scan_id, err)
+                kept = counts["new"] + counts["refreshed"]
+                read_total += kept
+                if kept:
+                    cms_db.add_scan_detail(conn, scan_id, "account", name, counts["new"],
+                                           f"{kept} read and saved before the error")
+            new_total += counts["new"]
+        if keeper is not None:
+            text = (f"{keeper.saved} file(s) saved to {keeper.root}, {keeper.reused} already there"
+                    + (f", {keeper.failed} could not be saved" if keeper.failed else ""))
+            say("attachments: " + text)
+            if keeper.saved or keeper.failed:
+                cms_db.add_scan_detail(conn, scan_id, "note", "Attachments", keeper.saved, text)
         if conn is not None:
             step("marking emails seen in more than one mailbox (MySQL)")
             copies = cms_db.mark_duplicates(conn)
             if copies:
                 say(f"{copies} stored emails are copies of the same email in another mailbox")
-        if conn is not None and not args.no_tag:
-            summary = tagger.tag_new_emails(conn, settings, say=say, step=step)
+        if conn is not None and not args.no_tag and not stop(now=True):
+            summary = tagger.tag_new_emails(conn, settings, say=say, step=step, stop=stop)
             record_tagging(conn, scan_id, summary)
+        stopped = stop(now=True)
     except Exception as err:
         info = error_detail(conn, scan_id, err)
         if conn is not None:
@@ -209,11 +290,14 @@ def run(args, settings):
         return 1
     if conn is not None:
         step("writing the scan summary to MySQL")
-        cms_db.finish_scan_info(conn, scan_id, "failed" if failed else "ok", read_total, new_total,
-                                summary["tagged"] if summary else 0, len(summary["important"]) if summary else 0,
-                                f"{failed} mailbox(es) failed" if failed else "")
+        message = [f"{failed} mailbox(es) failed"] if failed else []
+        if stopped:
+            message.insert(0, f"stopped by you: {read_total} email(s) read and saved" + waiting_text(conn))
+        cms_db.finish_scan_info(conn, scan_id, "stopped" if stopped else "failed" if failed else "ok",
+                                read_total, new_total, summary["tagged"] if summary else 0,
+                                len(summary["important"]) if summary else 0, "; ".join(message))
         conn.close()
-    print("scan: done" + (f", {failed} mailbox(es) failed" if failed else ""))
+    print("scan: " + ("stopped by you" if stopped else "done") + (f", {failed} mailbox(es) failed" if failed else ""))
     return 1 if failed else 0
 
 

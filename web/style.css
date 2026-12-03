@@ -75,13 +75,14 @@ input, select, textarea { font: inherit; padding: 5px 8px; border: 1px solid var
 .summary-box { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 12px 14px; margin-bottom: 14px; }
 .summary-head { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; }
 .summary-head select { min-width: 320px; max-width: 100%; }
-.summary-body { margin-top: 10px; max-height: 400px; overflow: auto; border-top: 1px solid var(--line); padding-top: 10px; }
-.summary-body h4 { margin: 10px 0 4px; font-size: 13px; color: var(--muted); text-transform: uppercase; letter-spacing: .03em; }
-.summary-body table { border-collapse: collapse; width: 100%; font-size: 13px; }
+.summary-head .range { display: inline-flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+/* the results: a 400px box, text at 90% */
+.summary-body { margin-top: 10px; height: 400px; overflow: auto; border-top: 1px solid var(--line); padding-top: 10px; font-size: 90%; }
+.summary-body h4 { margin: 10px 0 4px; color: var(--muted); text-transform: uppercase; letter-spacing: .03em; }
+.summary-body table { border-collapse: collapse; width: 100%; }
 .summary-body td { padding: 3px 8px 3px 0; border-bottom: 1px solid var(--line-soft); vertical-align: top; }
 .summary-body tr.clickable { cursor: pointer; }
 .summary-body tr.clickable:hover { background: var(--hover); }
-.summary-meta { font-size: 13px; }
 .count-chip { display: inline-block; margin: 2px 6px 2px 0; padding: 0 8px; border-radius: 10px; background: var(--chip-bg); font-size: 12px; line-height: 20px; }
 .why { color: var(--important); }
 
@@ -142,6 +143,7 @@ table.list { width: 100%; border-collapse: collapse; background: var(--panel); b
 fieldset { border: 1px solid var(--line); border-radius: 6px; }
 fieldset label { display: block; margin: 2px 0; }
 .buttons { display: flex; gap: 8px; }
+.buttons button.stop { margin-left: auto; color: var(--error); border-color: var(--error); font-weight: 600; }
 .logbox { margin-top: 16px; }
 .logbox > summary { cursor: pointer; font-weight: 600; font-size: 15px; margin-bottom: 8px; display: flex; align-items: center; gap: 10px; list-style: none; }
 .logbox > summary::-webkit-details-marker { display: none; }
@@ -215,12 +217,12 @@ fieldset label { display: block; margin: 2px 0; }
 /* summary: one fold-out block per group, alternating tints */
 .grp { border: 1px solid var(--line); border-radius: 6px; margin: 8px 0; background: var(--grp-a); }
 .grp.alt { background: var(--grp-b); }
-.grp > summary { cursor: pointer; padding: 6px 10px; font-weight: 600; font-size: 13px; }
+.grp > summary { cursor: pointer; padding: 6px 10px; font-weight: 600; }
 .grp > summary .n { display: inline-block; margin-left: 6px; padding: 0 8px; border-radius: 10px; background: var(--panel); border: 1px solid var(--line); font-size: 12px; font-weight: 600; }
 .grp table { margin: 0 0 6px; }
 .grp td { padding: 4px 10px; }
 .grp td.when { white-space: nowrap; color: var(--muted); }
-.summary-facts { display: flex; flex-wrap: wrap; gap: 6px 16px; font-size: 13px; margin: 6px 0; }
+.summary-facts { display: flex; flex-wrap: wrap; gap: 6px 16px; margin: 6px 0; }
 
 /* start-up note on the Scan tab */
 .startup { max-width: 720px; margin-bottom: 12px; padding: 8px 14px; border: 1px solid var(--line); border-left: 4px solid var(--accent); border-radius: 6px; background: var(--panel); }
@@ -257,6 +259,15 @@ fieldset label { display: block; margin: 2px 0; }
 .also { font-size: 11px; color: var(--muted); font-style: italic; }
 .findings:not(:empty) { margin: 6px 0; }
 
+/* settings: adverts; the "advert 50%" mark on emails */
+.adverts-table { max-width: 900px; }
+.adverts-table td:nth-child(2) input { width: 80px; }
+.adverts-table td:last-child button + button { margin-left: 4px; }
+.advert-mark { display: inline-block; margin-right: 4px; padding: 0 6px; border: 1px solid var(--warn-edge); border-radius: 8px;
+  background: var(--warn-bg); color: var(--warn-text); font-size: 11px; white-space: nowrap; }
+
+.saved-file { font: 11px ui-monospace, Consolas, monospace; user-select: all; }   /* click selects the whole path */
+
 /* settings: display */
 .display-box { max-width: 520px; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 14px; }
 .display-box label { display: block; margin: 4px 0; }
@@ -268,3 +279,18 @@ fieldset label { display: block; margin: 2px 0; }
 }
 
 @media (max-width: 900px) { .detail.wide { max-width: none; } }
+
+/* below the summary: filters + emails. Once emails are shown it is a 600px box; the filters stay put while the
+   list and the preview each scroll inside it. */
+.results-box.open { display: flex; flex-direction: column; height: 600px; overflow: auto; }
+.results-box.open .filters { flex: 0 0 auto; }
+.results-box.open .split { flex: 1 1 auto; min-height: 0; align-items: stretch; }
+.results-box.open .list-wrap { overflow: auto; }
+.results-box.open .detail { position: static; max-height: none; }
+.results-box.open .list th { position: sticky; top: 0; z-index: 1; }
+@media (max-width: 900px) {
+  .results-box.open .split { display: block; overflow: auto; }
+  .results-box.open .split[hidden] { display: none; }
+  .results-box.open .list-wrap { max-height: 360px; }
+  .results-box.open .detail { overflow: visible; }
+}

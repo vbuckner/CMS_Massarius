@@ -1,6 +1,7 @@
 """Reads email from the running (classic) Outlook through its COM interface (pywin32).
 
-Read only: nothing is moved, flagged, marked read or saved in Outlook.
+Read only: nothing is moved, flagged, marked read or saved in Outlook (copies of some attachments are written to
+disk by attachments.py when the scan asks for that).
 Folders read per mailbox: the Inbox with its sub folders, and Sent Items when the mailbox has one.
 The Outlook EntryID and StoreID are kept so the web page can open the email in Outlook later.
 """
@@ -12,6 +13,8 @@ OL_MAIL = 43                        # OlObjectClass.olMail
 PR_INTERNET_MESSAGE_ID = "http://schemas.microsoft.com/mapi/proptag/0x1035001F"
 PR_SMTP_ADDRESS = "http://schemas.microsoft.com/mapi/proptag/0x39FE001F"          # on a recipient
 PR_SENDER_SMTP_ADDRESS = "http://schemas.microsoft.com/mapi/proptag/0x5D01001F"   # on an email
+SAVE_EVERY = 100                    # emails handed to save() at a time, so a stopped or broken run keeps them
+PROGRESS_ITEMS, PROGRESS_SECONDS = 100, 30       # a progress call every so many items, or after this long
 
 
 def outlook():
@@ -119,11 +122,18 @@ def folders_to_read(store):
     return result
 
 
-def read_mailbox(name, days, ns=None, say=None, step=None):
+def read_mailbox(name, days, ns=None, say=None, step=None, keeper=None, progress=None, save=None, stop=None):
     """(account, rows, skipped, per_folder) for the last `days` days of one mailbox.
-    say: optional function for progress lines (folder names and counts only).
-    step: optional function told which step this is on (used in error messages)."""
+    keeper: optional attachments.Keeper that saves the wanted attachments (listed in row["files"]).
+    say: optional function for extra lines per folder (folder names and counts only).
+    step: optional function told which step this is on (used in error messages).
+    progress: optional function(done, total, path, kept) - once with done=0 when the items have been counted
+        (path = the number of folders), then every PROGRESS_ITEMS items or PROGRESS_SECONDS. kept = emails saved.
+    save: optional function(rows) given the emails in batches of SAVE_EVERY as they are read, and the rest at the end
+        (also when reading stops or fails).
+    stop: optional function; when it returns True, reading ends and what was read is returned."""
     step = step or (lambda _text: None)
+    stop = stop or (lambda: False)
     ns = ns or outlook()
     store = find_store(ns, name)
     account = store.DisplayName
@@ -140,43 +150,76 @@ def read_mailbox(name, days, ns=None, say=None, step=None):
     folders = folders_to_read(store)
     if say:
         say(f"{account}: {len(folders)} folders")
+    # count first, so the progress lines can say how far there is to go
+    found, total = [], 0
     for path, folder in folders:
-        step(f"reading {account}: {path} in Outlook")
-        count = 0
-        started = time.time()
+        if stop():
+            break
+        step(f"counting {account}: {path} in Outlook")
         try:
             items = folder.Items.Restrict(date_filter)
-            if say and items.Count:
-                say(f"  {path}: {items.Count} items in range ({time.time() - started:.1f}s)")
+            n = items.Count
         except Exception:
             per_folder.append((path, "could not be filtered"))
             continue
-        item = items.GetFirst()
-        while item is not None:
-            if say and count and count % 25 == 0:
-                say(f"    {count} read ({time.time() - started:.1f}s)")
-            if getattr(item, "Class", None) != OL_MAIL:
-                skipped += 1                          # meeting requests, read receipts, ...
-            else:
-                mid = message_id(item)
-                if mid not in rows:                   # the same mail in two folders: keep the first
-                    names = [item.Attachments.Item(i).FileName for i in range(1, item.Attachments.Count + 1)]
-                    rows[mid] = {
-                        "account": account, "message_id": mid[:500], "folder": path[:500],
-                        "sent_on": local_time(item.SentOn), "received_at": local_time(item.ReceivedTime),
-                        "from_name": (item.SenderName or "")[:255],
-                        "from_email": sender_address(item)[:255],
-                        "to_recipients": recipients(item, 1), "cc_recipients": recipients(item, 2),
-                        "subject": (item.Subject or "")[:1000], "body": item.Body or "",
-                        "attachment_count": len(names), "attachment_names": "; ".join(names),
-                        "conversation_id": (item.ConversationID or "")[:255],
-                        "categories": (item.Categories or "")[:500],
-                        "importance": item.Importance, "is_read": 0 if item.UnRead else 1,
-                        "entry_id": item.EntryID, "store_id": store_id, "loaded_at": now,
-                    }
-                    count += 1
-            item = items.GetNext()
-        per_folder.append((path, count))
+        found.append((path, items))
+        total += n
+        if say and n:
+            say(f"  {path}: {n} items in range")
+    if progress and not stop():
+        progress(0, total, len(found), 0)
+
+    pending, kept, done, told_done, told_at = [], 0, 0, 0, time.time()
+
+    def flush():
+        nonlocal pending, kept
+        if save and pending:
+            save(pending)
+            kept += len(pending)
+            pending = []
+
+    try:
+        for path, items in found:
+            if stop():
+                break
+            step(f"reading {account}: {path} in Outlook")
+            count = 0
+            item = items.GetFirst()
+            while item is not None and not stop():
+                if getattr(item, "Class", None) != OL_MAIL:
+                    skipped += 1                          # meeting requests, read receipts, ...
+                else:
+                    mid = message_id(item)
+                    if mid not in rows:                   # the same mail in two folders: keep the first
+                        names = [item.Attachments.Item(i).FileName for i in range(1, item.Attachments.Count + 1)]
+                        row = {
+                            "account": account, "message_id": mid[:500], "folder": path[:500],
+                            "sent_on": local_time(item.SentOn), "received_at": local_time(item.ReceivedTime),
+                            "from_name": (item.SenderName or "")[:255],
+                            "from_email": sender_address(item)[:255],
+                            "to_recipients": recipients(item, 1), "cc_recipients": recipients(item, 2),
+                            "subject": (item.Subject or "")[:1000], "body": item.Body or "",
+                            "attachment_count": len(names), "attachment_names": "; ".join(names),
+                            "conversation_id": (item.ConversationID or "")[:255],
+                            "categories": (item.Categories or "")[:500],
+                            "importance": item.Importance, "is_read": 0 if item.UnRead else 1,
+                            "entry_id": item.EntryID, "store_id": store_id, "loaded_at": now,
+                        }
+                        if keeper and names:
+                            row["files"] = keeper.keep(item, account, row["received_at"])
+                        rows[mid] = row
+                        pending.append(row)
+                        count += 1
+                        if len(pending) >= SAVE_EVERY:
+                            flush()
+                done += 1
+                if progress and (done - told_done >= PROGRESS_ITEMS or time.time() - told_at >= PROGRESS_SECONDS):
+                    progress(done, total, path, kept)
+                    told_done, told_at = done, time.time()
+                item = items.GetNext()
+            per_folder.append((path, count))
+    finally:
+        flush()
     return account, list(rows.values()), skipped, per_folder
 
 

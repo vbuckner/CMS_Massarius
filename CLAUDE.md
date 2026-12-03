@@ -18,7 +18,8 @@ tidy up, move whole blocks under their tab without changing wording or ticks.
   `CMS_DATABASE=cms_db_test CMS_PORT=8771 CMS_LOG=logs/test_scan.log python server.py` (the tests fill
   cms_db_test; scans started from that copy also go to cms_db_test - never click "Scan now" there, it reads real
   Outlook mail into the test database; use `--mailbox "No Such Box"` to make a test error), open it with
-  preview_start http://127.0.0.1:8771/ and check `/api/info` shows only "Test | Box" before any screenshot.
+  preview_start http://127.0.0.1:8771/ and, before any screenshot, check that cms_db_test holds only made-up
+  emails (every message_id ends @example.test; /api/info shows the same small counts).
 - No libraries where they are not needed. Allowed: `MySQLdb` (mysqlclient, MySQL driver) and `pywin32` (Outlook).
   Everything else is the standard library; the web page is plain HTML/CSS/JS with no CDN.
 - MySQL is the local MySQL80 service only (port 3306, started by hand). Never touch the billing databases
@@ -44,12 +45,25 @@ tidy up, move whole blocks under their tab without changing wording or ticks.
 - The same email in several mailboxes: `cms_db.mark_duplicates()` (run after every save) sets `duplicate_of` / `also_in`;
   `copy_from_original()` gives a copy the original's tags and findings. Any new per-email AI result must be added to
   copy_from_original() and cleared in queue_retag_range().
+- `attachments.py` saves PDFs / spreadsheets / screenshot pictures during a scan (settings attachmentsPath,
+  outside the repo). The files are untrusted: keep the type list and name cleaning; never open or run them.
+  Their names are email content: do not print or list that folder.
+- "internal" = the sender's address only (tagger.INTERNAL); never offer it to the AI.
+- Adverts: `advert_senders` (the user's ratings). The scan only INSERT IGNOREs new senders at 50 %.
+- Settings tables: lookup_tags, advert_senders (keep them when clearing data). Data tables: emails, email_tags,
+  attachments, scan_info, scan_details. Before clearing, copy them to a cms_db_backup_<date> database.
 - `summary_groups.py` groups a scan's new emails for the summary (rules: settings.json "summary"); tested.
 - `web/dark.css` dark mode: only overrides the colour variables of style.css. Any new colour in style.css gets a
   variable in :root AND a dark value in dark.css (both blocks: data-theme="dark" and the auto media query).
 - `scan.py` the command line the scheduled task and the page run (`--days`, `--mailbox`, `--tag-only`,
   `--retag untagged|all|range` (+ `--clear-mine`), `--dry-run`, `--verbose`, `--source`, `--log`). It tracks its
   current step with step(); pass `step=` into new long stages so errors can say where they happened.
+- A long run must show progress and obey Stop: new long loops take `stop` (scan.stopper) and write `say()` lines
+  (counts and folder names only). Emails are saved in batches while a mailbox is read.
+- scan_info status running / stopping / ok / failed / stopped. A live run holds a MySQL named lock
+  (cms_db.RUN_LOCK, taken by start_scan_info); a "running" row without it is a dead run (open_runs()).
+- Test Stop and progress with a fake Outlook (tests/test_cms.fake_outlook); never press "Scan now" on the test copy,
+  it would read real mail into cms_db_test.
 - Mailbox names contain "|" ("Massarius | Billing"): never join / split lists of them on "|"; send JSON.
 - `server.py` + `web/` the page on http://127.0.0.1:8770 (Scan, Emails tabs + cog Settings with a sub menu: Tags;
   /open/<id> opens in Outlook). The user's own copy runs all day: after changing server.py / cms_db.py / diagnose.py

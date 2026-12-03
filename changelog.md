@@ -2,6 +2,34 @@
 
 Newest first. One entry per version (the `version:` line in steps.md).
 
+## v 0.0.14 (2026-12-03)
+- Progress: a scan writes how many items each mailbox has, then every 100 emails (or 30 s) how many are read and
+  saved, the time taken and the time left. Tagging reports the same way.
+- Emails are saved in batches of 100 while a mailbox is read (before: only when the whole mailbox was done, so a
+  stopped run kept nothing).
+- Stop button on the Scan tab (new `POST /api/scan/stop`): the run ends after the email it is on, keeps what it has
+  read and is recorded as "stopped"; emails not yet tagged wait for "Tag waiting emails". A second press, "Stop now",
+  ends a run that does not react (only one started from this server). Scheduled runs show the button too.
+- A run whose process was closed or crashed no longer shows as running, and no longer holds back the scheduled scan.
+
+## v 0.0.13 (2026-12-03)
+- internal: decided by the sender's address only. AnythingLLM is no longer offered the tag (it had given it to 252
+  emails from outside), and the display name or subject do not count.
+- Adverts: new table `advert_senders` and Settings > Adverts (sender or @domain, 0-100 %). A sender the scan reads as
+  advertising (AnythingLLM, your "advert" tag, or unsubscribe + sales wording without AnythingLLM) is added at 50 %;
+  your figure is never changed. From `summary.advertThreshold` (50) they are marked and grouped under "Adverts".
+- Attachments: the scan saves PDFs, spreadsheets and screenshot-sized pictures to
+  `C:\Dev\CMS_attachments\<mailbox>\<yyyy-mm>\` (new attachments.py, table `attachments`; settings
+  saveAttachments / attachmentsPath). Same content once; files are marked "from the internet"; nothing is opened.
+  The email preview lists the saved files.
+- Emails tab: scan drop-down covers the last two days; From / To dates with calendar and "Show results" (by the day
+  received, `GET /api/range`); results in a 400 px box at 90 %; filters and emails in a 600 px box below. Clicking
+  an item loads the page of the list that holds that email.
+- A scheduled scan is skipped while another scan is still running (e.g. a 90-day one). The tagging run is no longer
+  capped at 5,000 emails.
+- The scanned data was cleared for a fresh re-run (tags list and advert senders kept); the old rows are in the
+  database cms_db_backup_20261203.
+
 ## v 0.0.12 (2026-12-03)
 - New summary group "Contracts and payment actions" (second, open): the new "contract" tag or a contract word in the
   subject / attachment names, or anything waived, withheld, not paid or paid extra. Amendments are listed under the

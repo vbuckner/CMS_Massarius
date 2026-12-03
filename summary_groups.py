@@ -11,10 +11,11 @@ The groups, top to bottom (the rules live in config/settings.json under "summary
   6. Other                 everything else                                                                  - collapsed
   7. Invoices from us      invoice tag, sent by Massarius                                                   - collapsed
   8. Data / reports        data or dashboard tag (usually automated reports)                                - collapsed
-  9. Already seen          the same email was in an earlier summary, from another mailbox                   - collapsed
+  9. Adverts               the sender is rated at least advertThreshold (50) % on Settings > Adverts       - collapsed
+ 10. Already seen          the same email was in an earlier summary, from another mailbox                   - collapsed
 
-Each email goes in one group. It is checked in this order: already seen, data / reports, contracts / actions,
-invoices from us, invoices to us, my account, billing, finance, other.
+Each email goes in one group. It is checked in this order: already seen, adverts, data / reports, contracts /
+actions, invoices from us, invoices to us, my account, billing, finance, other.
 The same email held by several mailboxes is shown once, with "also in ...".
 Rejecting the "contract" tag on an email keeps it out of the contracts group (unless money is waived / unpaid / ...).
 Everything happens on this PC; nothing is sent anywhere.
@@ -28,6 +29,7 @@ DEFAULTS = {
     "invoiceTags": ["invoice"],
     "billingAccount": "Massarius | Billing",
     "financeAccount": "Massarius | Finance",
+    "advertThreshold": 50,
     "contractTags": ["contract"],
     "contractWords": ["contract", "agreement", "insertion order", "amendment", "addendum", "overeenkomst"],
     "amendmentWords": ["amend", "amends", "amended", "amendment", "amendments", "addendum", "revised terms",
@@ -120,17 +122,20 @@ GROUPS = [  # key, title, open by default
     ("other", "Other", False),
     ("invoices_out", "Invoices from us", False),
     ("data", "Data / reports", False),
+    ("adverts", "Adverts", False),
     ("seen", "Already seen in another mailbox", False),
 ]
 
 
-def group_of(email, rules):
+def group_of(email, rules, found=None):
     if email.get("seen_before"):
         return "seen"
+    if email.get("advert") is not None and email["advert"] >= rules["advertThreshold"]:
+        return "adverts"            # first: an advert often greets you by name or looks like a report
     tags = {t.lower() for t in email.get("tag_names", [])}
     if tags & {t.lower() for t in rules["dataTags"]}:
         return "data"
-    found = findings(email, rules)
+    found = found or findings(email, rules)
     if found["contract"] or found["actions"]:
         return "contracts"
     if tags & {t.lower() for t in rules["invoiceTags"]}:
@@ -170,6 +175,6 @@ def build(emails, rules=None):
         found = findings(e, rules)
         row = {k: v for k, v in e.items() if k not in HIDDEN}
         row.update(amendments=found["amendments"], actions=found["actions"])
-        buckets[group_of(e, rules)].append(row)
+        buckets[group_of(e, rules, found)].append(row)
     return [{"key": key, "title": title, "open": is_open, "emails": buckets[key]}
             for key, title, is_open in GROUPS if buckets[key]]

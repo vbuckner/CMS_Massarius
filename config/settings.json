@@ -10,7 +10,10 @@
   "llmTagging": true,
   "anythingllmWorkspace": "cms-tagger",
   "llmBodyChars": 2000,
+  "saveAttachments": true,
+  "attachmentsPath": "C:\\Dev\\CMS_attachments",
   "summary": {
+    "advertThreshold": 50,
     "myNames": ["Vincent"],
     "ourDomains": ["massarius.com"],
     "dataTags": ["data", "dashboard"],

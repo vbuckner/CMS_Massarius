@@ -19,7 +19,7 @@ restrictions
   - To reclassify/tag all emails -- note takes approx 2 hours, may be more (so plug in)
     - python scan.py --retag all --log logs/scan.log
 
-version: v 0.0.12
+version: v 0.0.14
 
 - ✓ info icon
   - ✓ ccs 
@@ -221,12 +221,32 @@ version: v 0.0.12
       llm is not asked again); the summary shows it once with 'also in', or in 'Already seen' if an earlier scan had it.
 
   - bug
-    - almost all emails are being flagging internal
-      - even when from external
-  - feature
-    - there are a few emails in finance that are adverts disguised as data reports
-      - not sure you can find those, is there a way I can say with a weighted % whether the source is likely to be an advert ?
-    - for attachments
-      - can you save pdfs and excels into a folder structure ? 
-      - pictures too but signature pictures arent required, just screenshot pics
-      -
+    - ✓ almost all emails are being flagging internal
+      - ✓ even when from external
+      - note: internal is now decided by the sender's address only (the tag's sender patterns); anything llm is no
+        longer offered it. A colleague's reply to an outsider is internal.
+  - more features
+    - ✓ there are a few emails in finance that are adverts disguised as data reports
+      - ✓ not sure you can find those, is there a way I can say with a weighted % whether the source is likely to be an advert ?
+      - note: Settings > Adverts lists senders with your %. A sender the scan reads as advertising (anything llm, or
+        your 'advert' tag) is added at 50 %; your figure is never changed. From 50 % their emails go in the 'Adverts'
+        group at the bottom of a summary. 0 % = not an advert.
+    - ✓ for attachments
+      - ✓ can you save pdfs and excels into a folder structure ? 
+      - ✓ pictures too but signature pictures arent required, just screenshot pics
+      - note: saved by the scan to C:\Dev\CMS_attachments\<mailbox>\<yyyy-mm>\ (settings.json). Pictures only from
+        screenshot size on (150 px high and about 500 x 300), so small logos / banners are left out - not perfect.
+        The same file is saved once. The email preview lists the saved files.
+    - ✓ for scans results (emails)
+      - ✓ redo the layout
+        - ✓ scan summary drop down (the last two days)
+        - ✓ start date + calendar chooser (pop up)
+        - ✓ end date + calendar chooser (pop up)
+        - ✓ show results button
+          - ✓ can the results of the scans be shown via the date range?
+          - ✓ in the claude window, show the structure of the held results (I think they are by summary group)
+        - ✓ button or combo async refreshes the summary box (underneath) (div 400px, font 90%)
+        - ✓ selecting an item shows the emails (as is now) with filters (as its now) in a div, scrollable, 600px high?
+        - note: results by date go by the day the email was received, all mailboxes. Selecting an item jumps to that
+          email in the list below, as before.
+
