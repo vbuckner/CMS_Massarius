@@ -192,6 +192,11 @@ def run(args, settings):
             except Exception as err:
                 failed += 1
                 error_detail(conn, scan_id, err)
+        if conn is not None:
+            step("marking emails seen in more than one mailbox (MySQL)")
+            copies = cms_db.mark_duplicates(conn)
+            if copies:
+                say(f"{copies} stored emails are copies of the same email in another mailbox")
         if conn is not None and not args.no_tag:
             summary = tagger.tag_new_emails(conn, settings, say=say, step=step)
             record_tagging(conn, scan_id, summary)

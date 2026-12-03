@@ -100,14 +100,17 @@ class CmsTests(unittest.TestCase):
                 return self.reply
         tags = cms_db.active_tags(self.conn)
         ids = {t["tag"]: t["id"] for t in tags}
-        got, important, why = tagger.llm_tags(FakeLLM('<think>hmm</think>\n{"tags": ["SSP", "nope", "client"], '
+        got, important, why, found = tagger.llm_tags(FakeLLM('<think>hmm</think>\n{"tags": ["SSP", "nope", "client"], '
                                                       '"important": true, "why": "payment overdue"}'), fake(9), tags, 100)
         self.assertEqual(sorted(t for t, _s, _r in got), sorted([ids["ssp"], ids["client"]]))
         self.assertEqual((important, why), (True, "payment overdue"))
-        got, important, why = tagger.llm_tags(FakeLLM('{"tags": [], "important": "false", "why": "x"}'), fake(9), tags, 100)
+        got, important, why, found = tagger.llm_tags(FakeLLM('{"tags": [], "important": "false", "why": "x"}'), fake(9), tags, 100)
         self.assertEqual((got, important, why), ([], False, ""))
-        got, important, why = tagger.llm_tags(FakeLLM("sorry, no json"), fake(9), tags, 100)
-        self.assertEqual((got, important), ([], None))
+        got, important, why, found = tagger.llm_tags(FakeLLM("sorry, no json"), fake(9), tags, 100)
+        self.assertEqual((got, important, found), ([], None, None))
+        found = tagger.llm_tags(FakeLLM('{"tags": ["contract"], "amendments": ["Rate changes to 80%"], "actions": "none"}'),
+                                fake(9), tags, 100)[3]
+        self.assertEqual(found, {"amendments": ["Rate changes to 80%"], "actions": []})
 
     def test_6_scan_summary_and_important(self):
         scan_id = cms_db.start_scan_info(self.conn, "cli", "scan", 1, ["Test | Box"], True)
@@ -193,6 +196,75 @@ class SummaryGroupTests(unittest.TestCase):
         self.assertEqual([x["open"] for x in groups], [True, False, False, False, False, False, False])
         self.assertNotIn("body", groups[0]["emails"][0])
         self.assertEqual([x["key"] for x in g.build([e(9)])], ["other"])           # empty groups are left out
+
+
+class ContractTests(unittest.TestCase):
+    def e(self, i, **kw):
+        return dict({"id": i, "message_id": f"<m{i}>", "account": "vincent@massarius.com", "from_email": "x@other.nl",
+                     "subject": "Hello", "body": "", "tag_names": [], "rejected_tags": []}, **kw)
+
+    def test_findings(self):
+        import summary_groups as g
+        f = g.findings(self.e(1, subject="Amendment to the agreement",
+                              body="We amend the rate to 80%. The setup fee is waived.\nThe October invoice has not been paid.\n"
+                                   "From: Bob\nthe fee was withheld"))
+        self.assertTrue(f["contract"])
+        self.assertEqual([a.split(":")[0] for a in f["actions"]], ["Waived", "Not paid"])   # quoted part ignored
+        self.assertEqual(f["amendments"], ["We amend the rate to 80%."])
+        self.assertEqual([a.split(":")[0] for a in g.findings(self.e(2, body="You paid twice. Tax is withheld."))["actions"]],
+                         ["Withheld", "Paid extra"])
+        self.assertEqual(g.findings(self.e(3, body="Privilege is not waived by this email."))["actions"], [])
+        self.assertEqual(g.findings(self.e(4, body="We haven't paid this yet."))["actions"][0].split(":")[0], "Not paid")
+        self.assertFalse(g.findings(self.e(5, subject="New contract", rejected_tags=["contract"]))["contract"])
+        self.assertTrue(g.findings(self.e(6, attachment_names="Signed_Agreement.pdf"))["contract"])
+        self.assertEqual(g.findings(self.e(7, tag_names=["contract"], amendments="Term extended"))["amendments"],
+                         ["Term extended"])
+
+    def test_groups_copies_and_seen(self):
+        import summary_groups as g
+        emails = [self.e(1, tag_names=["contract"], body="Hi Vincent"),
+                  self.e(2, message_id="<m1>", account="Massarius | Billing", tag_names=["contract"]),
+                  self.e(3, body="Hi Vincent"),
+                  self.e(4, body="The fee is waived."),
+                  self.e(5, seen_before=True, subject="Contract")]
+        groups = g.build(emails)
+        self.assertEqual([(x["key"], [m["id"] for m in x["emails"]]) for x in groups],
+                         [("mine", [3]), ("contracts", [1, 4]), ("seen", [5])])
+        self.assertEqual(groups[1]["emails"][0]["also_in"], "Massarius | Billing")
+
+
+class DuplicateDbTests(unittest.TestCase):
+    def test_same_email_in_three_mailboxes(self):
+        settings = dict(cms_db.read_settings(), database=TEST_DB, llmTagging=False)
+        conn = cms_db.connect(settings)
+        try:
+            cms_db.ensure_tables(conn)
+            cur = conn.cursor()
+            cur.execute("DELETE FROM emails WHERE message_id = '<same@example.test>'")
+            conn.commit()
+            row = lambda box: fake(40, account=box, message_id="<same@example.test>", from_email="a@massarius.com",
+                                   subject="Contract for signature")
+            cms_db.save_emails(conn, [row("Box A")])
+            cms_db.mark_duplicates(conn)
+            tagger.tag_new_emails(conn, settings, say=lambda _t: None)
+            cms_db.save_emails(conn, [row("Box B")])
+            cms_db.save_emails(conn, [row("Box C")])
+            self.assertEqual(cms_db.mark_duplicates(conn) >= 2, True)
+            cur.execute("SELECT id, account, duplicate_of, also_in FROM emails WHERE message_id = '<same@example.test>' ORDER BY id")
+            a, b, c = cur.fetchall()
+            self.assertEqual((a[2], b[2], c[2]), (None, a[0], a[0]))
+            self.assertEqual(b[3], "Box A; Box C")
+            # AnythingLLM found something on the original: the copies take it over without being asked
+            cms_db.save_auto_tags(conn, a[0], [], True, "needs signing", ["Rate to 80%"], ["Waived: setup fee"])
+            result = tagger.tag_new_emails(conn, settings, say=lambda _t: None)
+            self.assertEqual((result["copied"], result["tagged"]), (2, 0))
+            copy = cms_db.get_email(conn, b[0])
+            self.assertEqual((copy["important"], copy["amendments"], copy["actions"]), (1, "Rate to 80%", "Waived: setup fee"))
+            cms_db.retag(conn, [b[0]])                     # "tag again" on a copy re-does the original too
+            self.assertEqual(sorted(e["id"] for e in cms_db.emails_to_tag(conn))[:2], sorted([a[0], b[0]]))
+            tagger.tag_new_emails(conn, settings, say=lambda _t: None)
+        finally:
+            conn.close()
 
 
 class DiagnoseTests(unittest.TestCase):

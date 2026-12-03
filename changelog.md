@@ -2,6 +2,18 @@
 
 Newest first. One entry per version (the `version:` line in steps.md).
 
+## v 0.0.12 (2026-12-03)
+- New summary group "Contracts and payment actions" (second, open): the new "contract" tag or a contract word in the
+  subject / attachment names, or anything waived, withheld, not paid or paid extra. Amendments are listed under the
+  email, actions are highlighted. The action words (English and Dutch, the sender's own text only, legal footers
+  skipped) work on emails already held; AnythingLLM also returns amendments / actions for new and re-tagged emails.
+- The same email in more than one mailbox (same Message-ID) is flagged: `emails.duplicate_of` and `also_in`. A copy
+  takes over the first one's tags, importance, amendments and actions - AnythingLLM is not asked twice. "Tag again"
+  on a copy re-does the original too. The summary shows it once ("also in ..."); a copy of an email an earlier scan
+  already had goes in "Already seen in another mailbox".
+- New columns emails.duplicate_of, also_in, amendments, actions; the existing database is upgraded on first use
+  (the contract tag is added and the copies already held are marked).
+
 ## v 0.0.11 (2026-12-01)
 - Email list and summary rows: tags in the first column; the account in 60% size text.
 - Email preview: thinner by default (38%), a Wider / Thinner button (remembered in the browser) and x to close.

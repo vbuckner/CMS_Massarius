@@ -188,6 +188,9 @@ class Handler(BaseHTTPRequestHandler):
                         email.pop("store_id", None)
                         email["open_link"] = f"/open/{email['id']}" if email.get("entry_id") else ""
                         email.pop("entry_id", None)
+                        email["rejected_tags"] = [t["tag"] for t in email["tags"] if t["status"] == "rejected"]
+                        email["tag_names"] = [t["tag"] for t in email["tags"] if t["status"] != "rejected"]
+                        email.update(summary_groups.findings(email, settings.get("summary")))
                     return self.ok(email) if email else self.fail(404, "no such email")
                 if parts[1:] == ["tags"]:
                     return self.ok(cms_db.list_tags(conn))

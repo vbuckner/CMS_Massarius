@@ -41,6 +41,9 @@ tidy up, move whole blocks under their tab without changing wording or ticks.
 - `tagger.py` auto tags: rules from lookup_tags, then AnythingLLM (OpenAI-style endpoint of the workspace).
 - `diagnose.py` explain(err) -> summary + fix + details; log_block() writes `!! ERROR:` / `!! FIX:` /
   `!! DETAILS >>>` ... `!! <<<` lines that the page shows red / folded. Add new known errors there.
+- The same email in several mailboxes: `cms_db.mark_duplicates()` (run after every save) sets `duplicate_of` / `also_in`;
+  `copy_from_original()` gives a copy the original's tags and findings. Any new per-email AI result must be added to
+  copy_from_original() and cleared in queue_retag_range().
 - `summary_groups.py` groups a scan's new emails for the summary (rules: settings.json "summary"); tested.
 - `web/dark.css` dark mode: only overrides the colour variables of style.css. Any new colour in style.css gets a
   variable in :root AND a dark value in dark.css (both blocks: data-theme="dark" and the auto media query).

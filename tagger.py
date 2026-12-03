@@ -80,15 +80,32 @@ SYSTEM = ("You sort emails for Massarius, an ad-tech company that helps publishe
           "Also say whether the email looks important for the team: it needs action or attention soon, for example "
           "a payment problem, a client or partner issue or complaint, a contract, an outage or error, an urgent request. "
           "Automated reports, newsletters and routine notifications are not important. "
-          "Reply with JSON only, like {\"tags\": [\"ssp\", \"invoice\"], \"important\": false, \"why\": \"\"}; "
+          "In amendments, list each change to a contract, agreement or insertion order the email sends or asks for "
+          "(terms, rates, dates, parties, clauses), one short line each; empty list if none. "
+          "In actions, list each amount or obligation that is waived, withheld, not paid, or paid extra / twice, one "
+          "short line each saying who and what; empty list if none. "
+          "Reply with JSON only, like {\"tags\": [\"contract\"], \"important\": true, \"why\": \"...\", "
+          "\"amendments\": [], \"actions\": []}; "
           "when important is true, give a short reason in why (at most 12 words). /no_think")
 
 
+def _lines_from(value):
+    """A list of short strings from whatever the model returned (list, string or nothing)."""
+    if isinstance(value, str):
+        value = [value]
+    if not isinstance(value, list):
+        return []
+    out = [" ".join(str(v).split())[:200] for v in value if isinstance(v, (str, int, float))]
+    return [v for v in out if v and v.lower() not in ("none", "n/a", "no", "-")][:10]
+
+
 def llm_tags(llm, email, tags, body_chars):
-    """(proposals, important, why) from AnythingLLM. important is None when the reply could not be read."""
+    """(proposals, important, why, found) from AnythingLLM. important is None when the reply could not be read;
+    found = {"amendments": [...], "actions": [...]} (None when the reply could not be read)."""
     listing = "\n".join(f"- {t['tag']}: {t['description']}" for t in tags)
     text = (f"Tags:\n{listing}\n\nEmail\nFrom: {email.get('from_name') or ''} <{email.get('from_email') or ''}>\n"
-            f"To: {(email.get('to_recipients') or '')[:300]}\nSubject: {email.get('subject') or ''}\n\n"
+            f"To: {(email.get('to_recipients') or '')[:300]}\nSubject: {email.get('subject') or ''}\n"
+            f"Attachments: {(email.get('attachment_names') or 'none')[:300]}\n\n"
             f"{(email.get('body') or '')[:body_chars]}")
     answer = llm.ask(SYSTEM, text)
     answer = re.sub(r"<think>.*?</think>", "", answer, flags=re.S)
@@ -110,7 +127,9 @@ def llm_tags(llm, email, tags, body_chars):
         important = important.strip().lower() in ("true", "yes", "1")
     important = bool(important) if important is not None else None
     why = str(reply.get("why") or "").strip()[:255] if important else ""
-    return proposals, important, why
+    found = ({"amendments": _lines_from(reply.get("amendments")), "actions": _lines_from(reply.get("actions"))}
+             if reply else None)
+    return proposals, important, why, found
 
 
 # ---------------------------------------------------------------- run
@@ -118,7 +137,7 @@ def llm_tags(llm, email, tags, body_chars):
 def tag_new_emails(conn, settings, say=print, step=None):
     """Tags every email that has not been tagged yet (new ones, or ones sent back with 'tag again').
     Returns a summary: {"tagged", "per_tag": {tag: n}, "important": [(email_id, why)], "llm_used", "llm_errors"}."""
-    summary = {"tagged": 0, "per_tag": {}, "important": [], "llm_used": False, "llm_errors": 0}
+    summary = {"tagged": 0, "per_tag": {}, "important": [], "llm_used": False, "llm_errors": 0, "copied": 0}
     step = step or (lambda _text: None)
     step("reading the tag list and the emails to tag from MySQL")
     tags = cms_db.active_tags(conn)
@@ -145,14 +164,19 @@ def tag_new_emails(conn, settings, say=print, step=None):
     for n, email in enumerate(emails, 1):
         if llm is not None and n % 25 == 0:
             say(f"tagging: {n} of {len(emails)} done")
+        if email.get("duplicate_of"):               # same email as one already tagged: take its tags over
+            step(f"copying the tags to email {n} of {len(emails)} (same email in another mailbox)")
+            if cms_db.copy_from_original(conn, email["id"]):
+                summary["copied"] += 1
+                continue
         step(f"tagging email {n} of {len(emails)} with the rules")
         proposals = rule_tags(email, tags)
-        important, why = None, ""
+        important, why, extra_found = None, "", None
         if llm is not None:
             try:
                 step(f"asking AnythingLLM about email {n} of {len(emails)}")
                 ruled = {p[0] for p in proposals}
-                found, important, why = llm_tags(llm, email, tags, settings.get("llmBodyChars", 2000))
+                found, important, why, extra_found = llm_tags(llm, email, tags, settings.get("llmBodyChars", 2000))
                 extra = [p for p in found if p[0] not in ruled]
                 proposals += extra
                 counts["llm"] += len(extra)
@@ -160,7 +184,9 @@ def tag_new_emails(conn, settings, say=print, step=None):
                 summary["llm_errors"] += 1
         counts["rules"] += sum(1 for p in proposals if p[1] == "rules")
         step(f"saving the tags of email {n} of {len(emails)} to MySQL")
-        cms_db.save_auto_tags(conn, email["id"], proposals, important, why)
+        cms_db.save_auto_tags(conn, email["id"], proposals, important, why,
+                              extra_found["amendments"] if extra_found else None,
+                              extra_found["actions"] if extra_found else None)
         summary["tagged"] += 1
         for tag_id, _source, _reason in proposals:
             name = tag_names.get(tag_id, str(tag_id))
@@ -169,5 +195,6 @@ def tag_new_emails(conn, settings, say=print, step=None):
             summary["important"].append((email["id"], why))
     say(f"tagging: {len(emails)} emails, {counts['rules']} tags from rules, {counts['llm']} from AnythingLLM, "
         f"{len(summary['important'])} marked important"
+        + (f", {summary['copied']} copies took over the tags of the same email" if summary["copied"] else "")
         + (f", {summary['llm_errors']} AnythingLLM errors" if summary["llm_errors"] else ""))
     return summary

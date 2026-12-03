@@ -106,11 +106,16 @@ CREATE TABLE IF NOT EXISTS emails (
   important        TINYINT       NULL COMMENT 'AnythingLLM: 1 = looks important, 0 = not, NULL = not asked',
   important_why    VARCHAR(255)  NULL,
   scan_id          INT UNSIGNED  NULL COMMENT 'the scan that first stored this email',
+  duplicate_of     BIGINT UNSIGNED NULL COMMENT 'the same email, first stored from another mailbox',
+  also_in          VARCHAR(600)  NULL COMMENT 'the other mailboxes that hold the same email',
+  amendments       TEXT          NULL COMMENT 'AnythingLLM: contract changes, one per line',
+  actions          TEXT          NULL COMMENT 'AnythingLLM: waived / withheld / not paid / extra paid, one per line',
   loaded_at        DATETIME      NOT NULL,
   updated_at       DATETIME      NULL,
   UNIQUE KEY uq_account_message (account, message_id),
   KEY ix_received (account, received_at),
-  KEY ix_scan (scan_id)
+  KEY ix_scan (scan_id),
+  KEY ix_message (message_id(191))
 ) DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci
 """
 
@@ -199,6 +204,11 @@ SEED_TAGS = [
     ("newsletter", "Newsletter, marketing or event mail", "", "newsletter\nwebinar\nunsubscribe", 60),
 ]
 
+# added later: also put into an existing tag list, once (see ensure_tables)
+CONTRACT_TAG = ("contract", "A contract, agreement, insertion order (IO) or amendment being sent, signed, changed or "
+                "asked about", "", "contract\nagreement\ninsertion order\namendment\naddendum\novereenkomst", 35)
+SEED_TAGS.append(CONTRACT_TAG)
+
 
 def _columns(cur, table):
     cur.execute("SELECT COLUMN_NAME FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = %s",
@@ -220,12 +230,16 @@ def _upgrade_emails(cur):
             ("store_id", "TEXT NULL AFTER entry_id"), ("tagged_at", "DATETIME NULL AFTER store_id"),
             ("important", "TINYINT NULL AFTER tagged_at"), ("important_why", "VARCHAR(255) NULL AFTER important"),
             ("scan_id", "INT UNSIGNED NULL AFTER important_why"),
+            ("duplicate_of", "BIGINT UNSIGNED NULL AFTER scan_id"), ("also_in", "VARCHAR(600) NULL AFTER duplicate_of"),
+            ("amendments", "TEXT NULL AFTER also_in"), ("actions", "TEXT NULL AFTER amendments"),
             ("updated_at", "DATETIME NULL AFTER loaded_at")]
     for name, spec in adds:
         if name not in cols:
             cur.execute(f"ALTER TABLE emails ADD COLUMN {name} {spec}")
             if name == "scan_id":
                 cur.execute("ALTER TABLE emails ADD KEY ix_scan (scan_id)")
+            if name == "duplicate_of":
+                cur.execute("ALTER TABLE emails ADD KEY ix_message (message_id(191))")
     cur.execute("SELECT INDEX_NAME FROM information_schema.STATISTICS WHERE TABLE_SCHEMA = DATABASE() "
                 "AND TABLE_NAME = 'emails' AND INDEX_NAME = 'uq_mailbox_message'")
     if cur.fetchone():
@@ -234,6 +248,7 @@ def _upgrade_emails(cur):
 
 def ensure_tables(conn):
     cur = conn.cursor()
+    before = _columns(cur, "emails")
     _upgrade_emails(cur)
     for sql in (EMAILS, LOOKUP_TAGS, EMAIL_TAGS, SCAN_INFO, SCAN_DETAILS):
         cur.execute(sql)
@@ -246,6 +261,65 @@ def ensure_tables(conn):
         cur.executemany("INSERT INTO lookup_tags (tag, description, sender_patterns, keyword_patterns, sort_order) "
                         "VALUES (%s, %s, %s, %s, %s)", SEED_TAGS)
     conn.commit()
+    if before and "duplicate_of" not in before:      # one-off, when an existing database gets the new columns
+        cur.execute("INSERT IGNORE INTO lookup_tags (tag, description, sender_patterns, keyword_patterns, sort_order) "
+                    "VALUES (%s, %s, %s, %s, %s)", CONTRACT_TAG)
+        mark_duplicates(conn)
+    conn.commit()
+
+
+# ---------------------------------------------------------------- the same email in more than one mailbox
+
+def mark_duplicates(conn):
+    """Emails with the same Message-ID are one email seen in several mailboxes. The first one stored is the
+    original; the others get duplicate_of = its id. All of them get also_in = the other mailboxes.
+    Returns how many copies there are."""
+    cur = conn.cursor()
+    cur.execute("SELECT e.id, e.message_id, e.account, e.duplicate_of, e.also_in FROM emails e "
+                "JOIN (SELECT message_id FROM emails GROUP BY message_id HAVING COUNT(*) > 1) d "
+                "ON d.message_id = e.message_id ORDER BY e.id")
+    groups = {}
+    for row in cur.fetchall():
+        groups.setdefault(row[1], []).append(row)
+    changes, copies = [], 0
+    for rows in groups.values():
+        original = rows[0][0]
+        accounts = [r[2] for r in rows]
+        for email_id, _mid, account, duplicate_of, also_in in rows:
+            dup = None if email_id == original else original
+            others = "; ".join(a for a in accounts if a != account)[:600] or None
+            copies += dup is not None
+            if (dup, others) != (duplicate_of, also_in):
+                changes.append((dup, others, email_id))
+    if changes:
+        cur.executemany("UPDATE emails SET duplicate_of = %s, also_in = %s WHERE id = %s", changes)
+    conn.commit()
+    return copies
+
+
+def copy_from_original(conn, email_id):
+    """A copy of an email that is already tagged takes over its tags and findings - no second AI check.
+    The copy's own manual / rejected tags stay. Returns False when there is no tagged original."""
+    cur = conn.cursor()
+    cur.execute("SELECT o.id FROM emails c JOIN emails o ON o.id = c.duplicate_of "
+                "WHERE c.id = %s AND o.tagged_at IS NOT NULL", (email_id,))
+    row = cur.fetchone()
+    if not row:
+        return False
+    cur.execute("DELETE FROM email_tags WHERE email_id = %s AND status = 'auto'", (email_id,))
+    cur.execute("INSERT IGNORE INTO email_tags (email_id, tag_id, status, source, reason) "
+                "SELECT %s, tag_id, status, source, reason FROM email_tags WHERE email_id = %s", (email_id, row[0]))
+    cur.execute("UPDATE emails c JOIN emails o ON o.id = %s SET c.tagged_at = NOW(), c.important = o.important, "
+                "c.important_why = o.important_why, c.amendments = o.amendments, c.actions = o.actions "
+                "WHERE c.id = %s", (row[0], email_id))
+    conn.commit()
+    return True
+
+
+def _queue_originals(cur):
+    """When a copy is to be tagged again, its original is too (otherwise the copy would just take the old tags)."""
+    cur.execute("UPDATE emails o JOIN emails c ON c.duplicate_of = o.id SET o.tagged_at = NULL "
+                "WHERE c.tagged_at IS NULL")
 
 
 # ---------------------------------------------------------------- writing emails
@@ -292,17 +366,18 @@ def _lines(text):
 
 def emails_to_tag(conn, account=None, limit=5000):
     cur = conn.cursor()
-    sql = "SELECT id, from_name, from_email, to_recipients, subject, body FROM emails WHERE tagged_at IS NULL"
+    sql = ("SELECT id, from_name, from_email, to_recipients, subject, body, attachment_names, duplicate_of "
+           "FROM emails WHERE tagged_at IS NULL")
     args = []
     if account:
         sql += " AND account = %s"
         args.append(account)
-    cur.execute(sql + " ORDER BY received_at DESC LIMIT %s", args + [limit])
-    keys = ["id", "from_name", "from_email", "to_recipients", "subject", "body"]
+    cur.execute(sql + " ORDER BY (duplicate_of IS NOT NULL), received_at DESC LIMIT %s", args + [limit])
+    keys = ["id", "from_name", "from_email", "to_recipients", "subject", "body", "attachment_names", "duplicate_of"]
     return [dict(zip(keys, r)) for r in cur.fetchall()]
 
 
-def save_auto_tags(conn, email_id, proposals, important=None, important_why=None):
+def save_auto_tags(conn, email_id, proposals, important=None, important_why=None, amendments=None, actions=None):
     """proposals: [(tag_id, source, reason)]. Replaces this email's auto tags; manual and rejected rows stay as they are.
     important / important_why: AnythingLLM's view (None = not asked, the old value is kept)."""
     cur = conn.cursor()
@@ -315,6 +390,9 @@ def save_auto_tags(conn, email_id, proposals, important=None, important_why=None
     else:
         cur.execute("UPDATE emails SET tagged_at = NOW(), important = %s, important_why = %s WHERE id = %s",
                     (1 if important else 0, (important_why or "")[:255], email_id))
+    if amendments is not None:                       # None = AnythingLLM not asked: keep what is there
+        cur.execute("UPDATE emails SET amendments = %s, actions = %s WHERE id = %s",
+                    ("\n".join(amendments)[:4000] or None, "\n".join(actions or [])[:4000] or None, email_id))
     conn.commit()
 
 
@@ -356,16 +434,32 @@ def list_scans(conn, days=14):
     return [dict(zip(SCAN_KEYS, r)) for r in cur.fetchall()]
 
 
-def scan_emails(conn, scan_id):
-    """The emails this scan stored first, with their tag names (rejected ones left out) and body (for grouping)."""
-    cur = conn.cursor()
-    keys = ["id", "account", "received_at", "from_name", "from_email", "subject", "important", "important_why", "body"]
-    cur.execute(f"SELECT {', '.join(keys)} FROM emails WHERE scan_id = %s ORDER BY received_at DESC", (scan_id,))
-    emails = [dict(zip(keys, r)) for r in cur.fetchall()]
+SUMMARY_KEYS = ["id", "account", "received_at", "from_name", "from_email", "subject", "important", "important_why", "body",
+                "attachment_names", "message_id", "duplicate_of", "also_in", "amendments", "actions", "scan_id"]
+
+
+def _with_tags(conn, rows):
+    """Rows of SUMMARY_KEYS as dicts with tags (rejected ones left out), tag_names and rejected_tags."""
+    emails = [dict(zip(SUMMARY_KEYS, r)) for r in rows]
     tags = tags_for(conn, [e["id"] for e in emails])
     for e in emails:
-        e["tags"] = [t for t in tags.get(e["id"], []) if t["status"] != "rejected"]
+        mine = tags.get(e["id"], [])
+        e["tags"] = [t for t in mine if t["status"] != "rejected"]
         e["tag_names"] = [t["tag"] for t in e["tags"]]
+        e["rejected_tags"] = [t["tag"] for t in mine if t["status"] == "rejected"]
+    return emails
+
+
+def scan_emails(conn, scan_id):
+    """The emails this scan stored first. A copy of an email that an EARLIER scan already brought in is marked
+    seen_before, so the summary does not go through it again."""
+    cur = conn.cursor()
+    cur.execute(f"SELECT {', '.join('e.' + k for k in SUMMARY_KEYS)}, o.scan_id FROM emails e "
+                "LEFT JOIN emails o ON o.id = e.duplicate_of WHERE e.scan_id = %s ORDER BY e.received_at DESC", (scan_id,))
+    rows = cur.fetchall()
+    emails = _with_tags(conn, [r[:-1] for r in rows])
+    for e, r in zip(emails, rows):
+        e["seen_before"] = bool(e["duplicate_of"]) and r[-1] != scan_id
     return emails
 
 
@@ -375,17 +469,11 @@ def summary_emails(conn, scan):
     if not accounts:
         return []
     cur = conn.cursor()
-    keys = ["id", "account", "received_at", "from_name", "from_email", "subject", "important", "important_why", "body"]
     marks = ",".join(["%s"] * len(accounts))
-    cur.execute(f"SELECT {', '.join(keys)} FROM emails WHERE account IN ({marks}) "
+    cur.execute(f"SELECT {', '.join(SUMMARY_KEYS)} FROM emails WHERE account IN ({marks}) "
                 "AND received_at >= %s - INTERVAL %s DAY AND received_at <= %s ORDER BY received_at DESC",
                 accounts + [scan["started_at"], int(scan["days"] or 1), scan["started_at"]])
-    emails = [dict(zip(keys, r)) for r in cur.fetchall()]
-    tags = tags_for(conn, [e["id"] for e in emails])
-    for e in emails:
-        e["tags"] = [t for t in tags.get(e["id"], []) if t["status"] != "rejected"]
-        e["tag_names"] = [t["tag"] for t in e["tags"]]
-    return emails
+    return _with_tags(conn, cur.fetchall())
 
 
 def get_scan(conn, scan_id):
@@ -431,6 +519,7 @@ def queue_retag(conn, which):
                         "(SELECT 1 FROM email_tags t WHERE t.email_id = e.id)")
     else:
         raise ValueError("retag must be 'untagged' or 'all'")
+    _queue_originals(cur)
     conn.commit()
     return n
 
@@ -464,7 +553,9 @@ def queue_retag_range(conn, accounts, days, clear_mine=False):
     status = "" if clear_mine else "AND t.status = 'auto'"
     cur.execute(f"DELETE t FROM email_tags t JOIN emails e ON e.id = t.email_id WHERE "
                 f"{where.replace('account', 'e.account').replace('received_at', 'e.received_at')} {status}", args)
-    n = cur.execute(f"UPDATE emails SET tagged_at = NULL, important = NULL, important_why = NULL WHERE {where}", args)
+    n = cur.execute(f"UPDATE emails SET tagged_at = NULL, important = NULL, important_why = NULL, amendments = NULL, "
+                    f"actions = NULL WHERE {where}", args)
+    _queue_originals(cur)
     conn.commit()
     return n
 
@@ -489,6 +580,7 @@ def retag(conn, email_ids):
         return 0
     cur = conn.cursor()
     n = cur.execute(f"UPDATE emails SET tagged_at = NULL WHERE id IN ({','.join(['%s'] * len(email_ids))})", email_ids)
+    _queue_originals(cur)
     conn.commit()
     return n
 
@@ -514,10 +606,10 @@ def list_emails(conn, account="", tag_id="", search="", limit=200, offset=0):
     cur.execute(f"SELECT COUNT(*) FROM emails e WHERE {' AND '.join(where)}", args)
     total = cur.fetchone()[0]
     cur.execute(f"SELECT e.id, e.account, e.received_at, e.sent_on, e.from_name, e.from_email, e.subject, "
-                f"e.attachment_count, e.folder, e.important, e.important_why FROM emails e WHERE {' AND '.join(where)} "
+                f"e.attachment_count, e.folder, e.important, e.important_why, e.also_in FROM emails e WHERE {' AND '.join(where)} "
                 f"ORDER BY e.received_at DESC LIMIT %s OFFSET %s", args + [int(limit), int(offset)])
     keys = ["id", "account", "received_at", "sent_on", "from_name", "from_email", "subject", "attachment_count", "folder",
-            "important", "important_why"]
+            "important", "important_why", "also_in"]
     rows = [dict(zip(keys, r)) for r in cur.fetchall()]
     tags = tags_for(conn, [r["id"] for r in rows])
     for r in rows:
@@ -543,7 +635,8 @@ def get_email(conn, email_id):
     cur = conn.cursor()
     keys = ["id", "account", "folder", "sent_on", "received_at", "from_name", "from_email", "to_recipients",
             "cc_recipients", "subject", "body", "attachment_count", "attachment_names", "categories", "importance",
-            "is_read", "entry_id", "store_id", "tagged_at", "important", "important_why", "scan_id", "loaded_at",
+            "is_read", "entry_id", "store_id", "tagged_at", "important", "important_why", "scan_id", "message_id",
+            "duplicate_of", "also_in", "amendments", "actions", "loaded_at",
             "updated_at"]
     cur.execute(f"SELECT {', '.join(keys)} FROM emails WHERE id = %s", (email_id,))
     row = cur.fetchone()

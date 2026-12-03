@@ -115,6 +115,14 @@ $("#sum-pick").addEventListener("change", async () => {
   try { renderSummary(await api("/api/scans/" + id)); }
   catch (err) { box.replaceChildren(el("p", { class: "error" }, err.message)); }
 });
+// contract amendments (listed) and money actions (highlighted) of one email
+function findingLines(e) {
+  return [
+    (e.actions || []).map((a) => el("div", { class: "action" }, el("b", {}, "ACTION"), " ", a)),
+    (e.amendments || []).map((a) => el("div", { class: "amend" }, "Amendment: " + a))].flat();
+}
+function alsoIn(e) { return e.also_in ? el("div", { class: "also" }, "also in: " + e.also_in) : null; }
+
 function renderSummary(s) {
   // Top: when / who / counts and any errors. Below: the run's new emails in groups (My account open, the rest
   // folded with their number of emails, reports last). Click an email to open it.
@@ -129,10 +137,11 @@ function renderSummary(s) {
   const row = (e) => el("tr", { class: "clickable", title: "Show this email", onclick: () => showEmail(e.id) },
     el("td", {}, (e.tags || []).map((t) => chip(t, e.id, false))),
     el("td", { class: "when" }, short(e.received_at)),
-    el("td", { class: "acct" }, e.account),
+    el("td", { class: "acct" }, e.account, alsoIn(e)),
     el("td", { title: e.from_email || "" }, e.from_name || e.from_email || ""),
     el("td", {}, e.important ? el("span", { class: "imp", title: e.important_why || "looks important" }, "!") : null,
-      e.subject || "(no subject)", e.important && e.important_why ? el("div", { class: "why" }, e.important_why) : null));
+      e.subject || "(no subject)", e.important && e.important_why ? el("div", { class: "why" }, e.important_why) : null,
+      findingLines(e)));
   const parts = [
     el("div", { class: "summary-meta" }, meta),
     s.mailboxes ? el("div", { class: "summary-meta muted" }, "Mailboxes: " + s.mailboxes) : null,
@@ -184,7 +193,7 @@ async function loadEmails() {
     $("#e-rows").replaceChildren(...data.emails.map((e) => el("tr", { class: e.id === state.selected ? "selected" : "", onclick: () => openDetail(e.id) },
       el("td", {}, e.tags.filter((t) => t.status !== "rejected").map((t) => chip(t, e.id, false))),
       el("td", {}, short(e.received_at)),
-      el("td", { class: "acct" }, e.account),
+      el("td", { class: "acct" }, e.account, alsoIn(e)),
       el("td", { title: e.from_email || "" }, e.from_name || e.from_email || ""),
       el("td", {}, e.important ? el("span", { class: "imp", title: e.important_why || "looks important" }, "!") : null,
         (e.subject || "(no subject)") + (e.attachment_count ? " 📎" : "")))));
@@ -245,7 +254,9 @@ async function openDetail(id) {
       el("dt", {}, "Received"), el("dd", {}, short(e.received_at)),
       el("dt", {}, "Folder"), el("dd", {}, e.folder || ""),
       e.attachment_count ? [el("dt", {}, "Attachments"), el("dd", {}, e.attachment_names)] : null,
-      e.important ? [el("dt", {}, "Important"), el("dd", { class: "why" }, e.important_why || "yes (AnythingLLM)")] : null),
+      e.important ? [el("dt", {}, "Important"), el("dd", { class: "why" }, e.important_why || "yes (AnythingLLM)")] : null,
+      e.also_in ? [el("dt", {}, "Also in"), el("dd", {}, e.also_in)] : null),
+    el("div", { class: "findings" }, findingLines(e)),
     el("div", { class: "tagbox" }, e.tags.map((t) => chip(t, id, true)), pick),
     el("div", { class: "legend muted" }, "Dashed = set by the scan (✓ keep, × not this). Filled = yours. Struck through = rejected."),
     el("div", { class: "actions" },

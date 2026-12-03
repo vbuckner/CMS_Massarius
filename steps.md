@@ -19,7 +19,7 @@ restrictions
   - To reclassify/tag all emails -- note takes approx 2 hours, may be more (so plug in)
     - python scan.py --retag all --log logs/scan.log
 
-version: v 0.0.11
+version: v 0.0.12
 
 - ✓ info icon
   - ✓ ccs 
@@ -206,3 +206,27 @@ version: v 0.0.11
         - ✓ running -> orange
         - ✓ ran > passed -> green
         - ✓ ran > errored -> red
+
+  - ✓ new addition to check for in emailed data
+    - ✓ there are contracts being sent and questions asked
+    - ✓ I would like these to be fairly high in the summary, in their own section
+      - ✓ any amendments listed
+      - ✓ anything that is waived, withheld, no paid or extra paid, highlighted as an action
+        - note: summary group 'Contracts and payment actions' (2nd, open). In it: emails with the new 'contract' tag or a
+          contract word in the subject / attachment names, or anything waived / withheld / not paid / paid extra
+          (English + Dutch, sender's own text only). Anything llm also lists amendments / actions for new or re-tagged emails.
+  - ✓ in billing, finance and my emailbox there may be the same email, if the summary is already in one, it doesnt need to be rechecked again - i am not sure whether you can flag that as already seen in a different box and attach as a field in the my sql db?
+    - answer: yes - the same email has the same Message-ID in every mailbox. cms_db emails now has duplicate_of (the
+      first copy stored) and also_in (the other mailboxes). A copy takes over the first one's tags and findings (anything
+      llm is not asked again); the summary shows it once with 'also in', or in 'Already seen' if an earlier scan had it.
+
+  - bug
+    - almost all emails are being flagging internal
+      - even when from external
+  - feature
+    - there are a few emails in finance that are adverts disguised as data reports
+      - not sure you can find those, is there a way I can say with a weighted % whether the source is likely to be an advert ?
+    - for attachments
+      - can you save pdfs and excels into a folder structure ? 
+      - pictures too but signature pictures arent required, just screenshot pics
+      -
