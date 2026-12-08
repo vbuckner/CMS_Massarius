@@ -1,0 +1,12 @@
+{
+  "port": 8780,
+  "credentialsPath": "C:\\dev\\credentials",
+  "mysqlCredentialsFile": "mysql.json",
+  "database": "cms_v1",
+  "mailboxes": ["vincent@massarius.com", "Massarius | Billing", "Massarius | Finance"],
+  "days": 1,
+  "scheduleTimes": ["09:00", "17:00"],
+  "saveAttachments": true,
+  "attachmentsPath": "C:\\Dev\\CMS_attachments",
+  "ourDomains": ["massarius.com"]
+}

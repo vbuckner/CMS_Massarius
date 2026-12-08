@@ -1,0 +1,45 @@
+/* Dark mode: only swaps the named colours of style.css.
+   Settings > Display picks light, dark or "same as Windows"; the choice is kept in this browser
+   and set on <html data-theme="..."> before the page draws (see the small script in index.html). */
+
+:root[data-theme="dark"] {
+  --bg: #15171c; --panel: #1e2128; --text: #e3e6ec; --muted: #9aa3b2; --line: #343944;
+  --accent: #5a9ee6; --info-blue: #4aa3e0; --info-border: #8a8f99;
+  --auto: #8b95a8; --manual: #3d7fcb; --rejected: #5d6370;
+  --saved: #1d3324; --dirty: #4a3519; --important: #ff8a50;
+  --tab-base: #4b3d6b; --tab-light: #5e4d85; --tab-sunk: #3a2e55; --tab-sunk-light: #463866;
+  --tab-text: #ebe3ff; --tab-edge: #7e6aa8;
+  --line-soft: #2a2e37; --hover: #26303f; --selected: #2b3a52; --chip-bg: #2a2f3a; --th-bg: #232731;
+  --chip-auto-text: #c3c9d4; --error: #ff6b6b; --fix: #ffb74d; --err-bg: #2c1e22;
+  --warn-edge: #b88a00; --warn-bg: #2e2712; --warn-text: #f3d98a;
+  --stripe-a: #1e2128; --stripe-b: #23262e;
+  --grp-a: #221f2c; --grp-b: #1d2622;
+  --code-bg: #2a2e37;
+  color-scheme: dark;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root[data-theme="auto"] {
+    --bg: #15171c; --panel: #1e2128; --text: #e3e6ec; --muted: #9aa3b2; --line: #343944;
+    --accent: #5a9ee6; --info-blue: #4aa3e0; --info-border: #8a8f99;
+    --auto: #8b95a8; --manual: #3d7fcb; --rejected: #5d6370;
+    --saved: #1d3324; --dirty: #4a3519; --important: #ff8a50;
+    --tab-base: #4b3d6b; --tab-light: #5e4d85; --tab-sunk: #3a2e55; --tab-sunk-light: #463866;
+    --tab-text: #ebe3ff; --tab-edge: #7e6aa8;
+    --line-soft: #2a2e37; --hover: #26303f; --selected: #2b3a52; --chip-bg: #2a2f3a; --th-bg: #232731;
+    --chip-auto-text: #c3c9d4; --error: #ff6b6b; --fix: #ffb74d; --err-bg: #2c1e22;
+    --warn-edge: #b88a00; --warn-bg: #2e2712; --warn-text: #f3d98a;
+    --stripe-a: #1e2128; --stripe-b: #23262e;
+    --grp-a: #221f2c; --grp-b: #1d2622;
+    --code-bg: #2a2e37;
+    color-scheme: dark;
+  }
+}
+
+/* the 3D menu buttons need softer highlights on a dark background */
+:root[data-theme="dark"] .tabs button { box-shadow: inset 1px 1px 0 rgba(255,255,255,.18), inset -1px -1px 0 rgba(0,0,0,.35), 0 2px 3px rgba(0,0,0,.5); }
+:root[data-theme="dark"] .tabs button.active { box-shadow: inset 2px 2px 4px rgba(0,0,0,.55), inset -1px -1px 0 rgba(255,255,255,.12); }
+@media (prefers-color-scheme: dark) {
+  :root[data-theme="auto"] .tabs button { box-shadow: inset 1px 1px 0 rgba(255,255,255,.18), inset -1px -1px 0 rgba(0,0,0,.35), 0 2px 3px rgba(0,0,0,.5); }
+  :root[data-theme="auto"] .tabs button.active { box-shadow: inset 2px 2px 4px rgba(0,0,0,.55), inset -1px -1px 0 rgba(255,255,255,.12); }
+}

@@ -1,3 +1,4 @@
 credentials/*
+**/credentials/
 logs/
 __pycache__/

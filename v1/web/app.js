@@ -1,0 +1,472 @@
+// CMS Massarius v1 page: plain JavaScript, talks to server.py on this PC only.
+// Everything from an email is put on the page as text, never as HTML.
+"use strict";
+const $ = (sel) => document.querySelector(sel);
+const state = { info: null, party: null, parties: [], offset: 0, reportsOpen: false };
+
+function el(tag, attrs = {}, ...kids) {
+  const node = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs)) {
+    if (k === "class") node.className = v;
+    else if (k.startsWith("on")) node.addEventListener(k.slice(2), v);
+    else if (v !== undefined && v !== null && v !== false) node.setAttribute(k, v === true ? "" : v);
+  }
+  for (const kid of kids.flat()) if (kid !== null && kid !== undefined && kid !== false) node.append(kid);
+  return node;
+}
+
+async function api(path, body) {
+  const opts = body === undefined ? {} : { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) };
+  const res = await fetch(path, opts);
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error((data.error || res.statusText) + (data.fix ? "\n\nWhat to do: " + data.fix : ""));
+  return data;
+}
+
+const store = {
+  get(key, fallback) { try { const v = localStorage.getItem("cms1." + key); return v === null ? fallback : v; } catch { return fallback; } },
+  set(key, value) { try { localStorage.setItem("cms1." + key, value); } catch { /* ignore */ } },
+};
+function short(dt) { return dt ? dt.slice(0, 16) : ""; }
+function showError(err) { alert(err.message || err); }
+
+// ------------------------------------------------ header + tabs
+$("#info-btn").addEventListener("click", () => {
+  const pop = $("#info-pop"), open = pop.hidden;
+  pop.hidden = !open;
+  $("#info-btn").setAttribute("aria-expanded", String(open));
+});
+document.addEventListener("click", (e) => {
+  if (!$("#info-pop").hidden && !$("#info-pop").contains(e.target) && !$("#info-btn").contains(e.target)) {
+    $("#info-pop").hidden = true;
+    $("#info-btn").setAttribute("aria-expanded", "false");
+  }
+}, true);
+
+function showTab(name) {
+  document.querySelectorAll(".tabs button").forEach((x) => x.classList.toggle("active", x.dataset.tab === name));
+  document.querySelectorAll(".tab").forEach((t) => { t.hidden = t.id !== "tab-" + name; });
+  if (name === "parties") { loadParties(); loadDomains(); }
+  if (name === "reports") loadReportGroups();
+  if (name === "scan") { pollScan(); loadChecks(); }
+  if (name === "ask") { ask(); if (state.party) showParty(state.party, state.offset); }
+}
+document.querySelectorAll(".tabs button").forEach((b) => b.addEventListener("click", () => showTab(b.dataset.tab)));
+
+async function loadInfo() {
+  const info = await api("/api/info");
+  state.info = info;
+  $("#version").textContent = info.version;
+  $("#ask-hint").textContent = `${info.emails} emails held`
+    + (info.reports ? ` (${info.reports} of them reports)` : "") + (info.latest ? `, the latest from ${short(info.latest)}` : "")
+    + `. ${info.parties} on your list.`;
+  const warn = $("#s-warn");
+  warn.hidden = !info.elevated;
+  if (info.elevated) warn.textContent = "Scans from this page cannot reach Outlook: the server was started from an administrator cmd. " + info.adminFix;
+  if (!$("#s-boxes").children.length) {
+    $("#s-days").value = info.days;
+    $("#s-boxes").replaceChildren(...info.mailboxes.map((m) =>
+      el("label", {}, el("input", { type: "checkbox", value: m, checked: true }), " " + m)));
+  }
+}
+
+// ------------------------------------------------ ask
+let asked = 0, typing = null;
+async function ask() {
+  const text = $("#q").value.trim(), mine = ++asked;
+  try {
+    let found;
+    if (text) found = await api("/api/search?q=" + encodeURIComponent(text));
+    else found = { parties: await api("/api/parties"), domains: [] };
+    if (mine === asked) renderFound(text, found);
+  } catch (err) {
+    if (mine === asked) $("#ask-found").replaceChildren(el("p", { class: "error" }, err.message));
+  }
+}
+$("#q").addEventListener("input", () => { clearTimeout(typing); typing = setTimeout(ask, 200); });
+$("#q").addEventListener("keydown", (e) => {
+  if (e.key !== "Enter") return;
+  clearTimeout(typing);
+  ask().then(() => { const first = $("#ask-found .party"); if (first && $("#q").value.trim()) first.click(); });
+});
+
+function renderFound(text, found) {
+  const parts = found.parties.map((p) => el("button", {
+    class: "party" + (state.party === p.id ? " active" : ""), "data-id": p.id, type: "button",
+    onclick: () => showParty(p.id) }, p.name, el("span", { class: "kind" }, p.kind), el("span", { class: "n" }, String(p.emails))));
+  if (found.domains.length) {
+    parts.push(el("div", { class: "loose" }, el("p", { class: "muted" }, "Domains not on your list that match:"),
+      found.domains.map((d) => domainAdder(d, () => { loadInfo(); ask(); }))));
+  }
+  if (!parts.length) {
+    parts.push(el("p", { class: "muted" }, text ? `Nothing found for "${text}" on your list or in the held emails' domains.`
+      : "Your list is empty: add SSPs and clients on the 'SSPs & clients' tab, or type a name here."));
+  }
+  $("#ask-found").replaceChildren(...parts);
+  if (!text) return;
+  if (found.parties.length === 1) {                   // one answer: show it straight away
+    if (state.party !== found.parties[0].id || !$("#ask-result").children.length) showParty(found.parties[0].id);
+  } else if (!found.parties.some((p) => p.id === state.party)) {       // do not leave another one's emails below
+    state.party = null;
+    history.replaceState(null, "", location.pathname);
+    $("#ask-result").replaceChildren();
+  }
+}
+
+async function showParty(id, offset = 0) {
+  try {
+    const data = await api(`/api/parties/${id}?offset=${offset}`);
+    if (state.party !== id) state.reportsOpen = false;
+    state.party = id;
+    state.offset = offset;
+    history.replaceState(null, "", "#party=" + id);
+    document.querySelectorAll("#ask-found .party").forEach((b) => b.classList.toggle("active", Number(b.dataset.id) === id));
+    renderParty(data);
+  } catch (err) {
+    state.party = null;
+    $("#ask-result").replaceChildren(el("p", { class: "error" }, err.message));
+  }
+}
+
+function emailTable(emails) {
+  const rows = emails.map((e) => {
+    const row = el("tr", { class: "clickable", title: "Show the text" },
+      el("td", { class: "when" }, short(e.received_at)),
+      el("td", {}, el("span", { class: "dir " + (e.direction === "from them" ? "in" : "out") }, e.direction)),
+      el("td", { title: e.from_email || "" }, e.from_name || e.from_email || ""),
+      el("td", {}, e.subject || "(no subject)", e.attachment_count ? el("span", { class: "muted" }, ` (${e.attachment_count} attached)`) : null),
+      el("td", { class: "acct" }, e.account, e.also_in ? el("div", { class: "also" }, "also in: " + e.also_in) : null),
+      el("td", {}, e.can_open ? el("a", { class: "open", href: "/open/" + e.id, target: "_blank", rel: "noopener",
+        title: "Open in Outlook (Outlook marks it as read)", onclick: (ev) => ev.stopPropagation() }, "Open") : null));
+    row.addEventListener("click", () => togglePreview(row, e.id));
+    return row;
+  });
+  return el("div", { class: "scroll" }, el("table", { class: "list emails-table" },
+    el("thead", {}, el("tr", {}, ["Date", "", "From", "Subject", "Mailbox", ""].map((h) => el("th", {}, h)))),
+    el("tbody", {}, rows)));
+}
+
+function pagerFor(total, shown, offset, page, go) {
+  return total > page ? el("div", { class: "pager" },
+    el("button", { disabled: offset === 0, onclick: () => go(Math.max(0, offset - page)) }, "← Newer"),
+    el("button", { disabled: offset + page >= total, onclick: () => go(offset + page) }, "Older →"),
+    el("span", { class: "muted" }, `${offset + 1} to ${offset + shown} of ${total}`)) : null;
+}
+
+// the party's reports: only loaded when you open them
+function reportsFold(party) {
+  const box = el("div", {}, el("p", { class: "muted later" }, "Loading..."));
+  const load = async (offset) => {
+    try {
+      const data = await api(`/api/parties/${party.id}?reports=1&offset=${offset}`);
+      box.replaceChildren(data.emails.length ? emailTable(data.emails) : el("p", { class: "muted later" },
+        "No reports. Which emails are reports is set on the Reports tab."),
+      pagerFor(party.reports || 0, data.emails.length, offset, data.page, load) || "");
+    } catch (err) { box.replaceChildren(el("p", { class: "error" }, err.message)); }
+  };
+  const fold = el("details", { class: "grp alt" },
+    el("summary", {}, "Reports from and to them", el("span", { class: "n" }, String(party.reports || 0)),
+      party.last_report ? el("span", { class: "muted latest" }, "latest " + short(party.last_report)) : null), box);
+  let loaded = false;
+  fold.addEventListener("toggle", () => {
+    state.reportsOpen = fold.open;
+    if (fold.open && !loaded) { loaded = true; load(0); }
+  });
+  fold.open = state.reportsOpen;
+  return fold;
+}
+
+function renderParty({ party, emails, offset, page }) {
+  const total = party.emails;
+  const later = (title, alt) => el("details", { class: "grp" + (alt ? " alt" : "") }, el("summary", {}, title),
+    el("p", { class: "muted later" }, "Not built yet."));
+  $("#ask-result").replaceChildren(
+    el("div", { class: "party-head" }, el("h2", {}, party.name), el("span", { class: "count-chip" }, party.kind),
+      el("span", { class: "muted" }, party.matches.join(", ") || "no domain or address yet"),
+      el("button", { type: "button", onclick: () => showTab("parties") }, "Edit")),
+    party.notes ? el("p", { class: "muted" }, party.notes) : "",
+    el("details", { class: "grp", open: true },
+      el("summary", {}, "Emails from and to them", el("span", { class: "n" }, String(total))),
+      emails.length ? emailTable(emails) : el("p", { class: "muted later" },
+        party.reports ? "Only reports are held with these addresses." : "No emails held with these addresses."),
+      pagerFor(total, emails.length, offset, page, (to) => showParty(party.id, to))),
+    reportsFold(party),
+    later("ETL status and revenue (BigQuery)", false),
+    later("Monthly billing files", true));
+}
+
+async function togglePreview(row, id) {
+  if (row.nextElementSibling && row.nextElementSibling.classList.contains("preview")) {
+    row.nextElementSibling.remove();
+    row.classList.remove("selected");
+    return;
+  }
+  const cell = el("td", { colspan: "6" }, "Loading...");
+  row.after(el("tr", { class: "preview" }, cell));
+  row.classList.add("selected");
+  try {
+    const e = await api("/api/emails/" + id);
+    const line = (label, value) => value ? [el("dt", {}, label), el("dd", {}, value)] : null;
+    cell.replaceChildren(
+      reportButton(e) || "",
+      el("dl", {}, line("From", `${e.from_name || ""} <${e.from_email || ""}>`), line("To", e.to_recipients),
+        line("Cc", e.cc_recipients), line("Sent", short(e.sent_on)), line("Folder", e.folder),
+        line("Attached", e.attachment_names)),
+      e.files.length ? el("div", {}, "Saved files:", e.files.map((f) => el("div", { class: "saved-file" }, f.saved_path))) : "",
+      el("div", { class: "body" }, e.body || ""));
+  } catch (err) { cell.replaceChildren(el("p", { class: "error" }, err.message)); }
+}
+
+// "This is a report" / "Not a report" above an email's text
+function reportButton(e) {
+  if (!e.report) return null;                       // a reply or forward is never a report
+  const is = e.report.status === "report";
+  const n = e.report.count;
+  return el("div", { class: "report-line" },
+    el("button", { type: "button", onclick: async () => {
+      try {
+        await api("/api/reports", { sender: e.report.sender, shape: e.report.shape, status: is ? "not" : "report" });
+        await loadInfo();
+        await ask();
+        if (state.party) showParty(state.party, state.offset);
+      } catch (err) { showError(err); }
+    } }, is ? "Not a report" : "This is a report"),
+    el("span", { class: "muted" }, n > 1 ? `covers the ${n} emails with this subject from this sender, and later ones`
+      : "also covers later ones with this subject from this sender"));
+}
+
+// ------------------------------------------------ reports tab
+async function setReport(group, status) {
+  try {
+    await api("/api/reports", { sender: group.sender, shape: group.shape, status });
+    loadReportGroups();
+    loadInfo();
+  } catch (err) { showError(err); }
+}
+
+function reportTable(groups, buttons, empty) {
+  if (!groups.length) return el("p", { class: "muted" }, empty);
+  return el("table", { class: "list reports-table" },
+    el("thead", {}, el("tr", {}, ["From", "Latest subject", "Times", "On days", "Latest", ""].map((h) => el("th", {}, h)))),
+    el("tbody", {}, groups.map((g) => el("tr", {},
+      el("td", { title: g.sender }, g.from_name || g.sender, el("div", { class: "also" }, g.sender),
+        g.ours ? el("span", { class: "dir out" }, "sent by your company") : null),
+      el("td", {}, g.subject || ""),
+      el("td", {}, String(g.count)),
+      el("td", {}, String(g.days)),
+      el("td", { class: "when" }, short(g.last)),
+      el("td", { class: "acts" },
+        g.can_open ? el("a", { class: "open", href: "/open/" + g.id, target: "_blank", rel: "noopener",
+          title: "Open the latest one in Outlook (Outlook marks it as read)" }, "Open") : null,
+        buttons.map(([label, status]) => el("button", { type: "button", onclick: () => setReport(g, status) }, label)))))));
+}
+
+async function loadReportGroups() {
+  const data = await api("/api/reports").catch((err) => { showError(err); return null; });
+  if (!data) return;
+  for (const key of ["likely", "reports", "dismissed"]) $(`#r-${key}-n`).textContent = String(data[key].length);
+  $("#r-likely").replaceChildren(reportTable(data.likely, [["Report", "report"], ["Not a report", "not"]],
+    "Nothing waiting for you."));
+  $("#r-reports").replaceChildren(reportTable(data.reports, [["Not a report", "not"]], "None marked yet."));
+  $("#r-dismissed").replaceChildren(reportTable(data.dismissed, [["Undo", ""]], "None."));
+}
+
+// ------------------------------------------------ add a domain to the list
+function nameFrom(domain) {                        // mobkoi.com -> Mobkoi, shop.example.co.uk -> Example
+  const labels = domain.split(".");
+  const at = labels.length > 2 && labels[labels.length - 2].length <= 3 ? labels.length - 3 : labels.length - 2;
+  const name = labels[Math.max(0, at)];
+  return name.charAt(0).toUpperCase() + name.slice(1);
+}
+
+async function addDomain(domain, name, kind) {
+  const parties = await api("/api/parties");
+  const same = parties.find((p) => p.name.toLowerCase() === name.trim().toLowerCase());
+  if (same) await api("/api/parties/add-match", { id: same.id, match: domain });
+  else await api("/api/parties", { name, kind, matches: [domain] });
+}
+
+function kindSelect(value) {
+  const s = el("select", { title: "Type" }, (state.info ? state.info.kinds : ["other"]).map((k) => el("option", { value: k }, k)));
+  s.value = value;
+  return s;
+}
+
+function adderControls(d, done) {
+  const name = el("input", { type: "text", value: nameFrom(d.domain), list: "d-names", title: "Name" });
+  const kind = kindSelect("client");
+  const add = el("button", { type: "button" }, "Add");
+  add.addEventListener("click", async () => {
+    add.disabled = true;
+    try { await addDomain(d.domain, name.value, kind.value); done(); }
+    catch (err) { showError(err); add.disabled = false; }
+  });
+  return d.public ? [el("span", { class: "muted" }, "public mail provider: add single addresses above")] : [name, " ", kind, " ", add];
+}
+
+function domainAdder(d, done) {
+  return el("div", { class: "adder" }, el("b", {}, d.domain), el("span", { class: "muted" }, `${d.emails} emails`), adderControls(d, done));
+}
+
+// ------------------------------------------------ the list (SSPs & clients tab)
+function partyRow(p) {
+  const row = el("tr", { class: p.id ? "saved" : "dirty", "data-id": p.id || "" });
+  const name = el("input", { type: "text", value: p.name || "" });
+  const kind = kindSelect(p.kind || "client");
+  const matches = el("textarea", {}, (p.matches || []).join("\n"));
+  const notes = el("textarea", {}, p.notes || "");
+  const dirty = () => { row.className = "dirty"; cancel.hidden = false; };
+  for (const input of [name, kind, matches, notes]) input.addEventListener("input", dirty);
+  const save = el("button", { type: "button" }, "Save");
+  const cancel = el("button", { type: "button", hidden: !!p.id }, "Cancel");
+  const remove = p.id ? el("button", { type: "button" }, "Remove") : null;
+  save.addEventListener("click", async () => {
+    try {
+      await api("/api/parties", { id: p.id, name: name.value, kind: kind.value, notes: notes.value,
+        matches: matches.value.split(/[\n,;]+/) });
+      row.className = "saved";
+      if (!p.id) row.remove();
+      loadParties(); loadDomains(); loadInfo();
+    } catch (err) { showError(err); }
+  });
+  cancel.addEventListener("click", () => { if (p.id) row.replaceWith(partyRow(p)); else row.remove(); });
+  if (remove) remove.addEventListener("click", async () => {
+    if (!confirm(`Remove ${p.name} from the list? Its emails stay.`)) return;
+    try { await api("/api/parties/delete", { id: p.id }); row.remove(); loadParties(); loadDomains(); loadInfo(); }
+    catch (err) { showError(err); }
+  });
+  row.append(el("td", {}, name), el("td", {}, kind), el("td", {}, matches), el("td", {}, notes),
+    el("td", {}, p.id ? String(p.emails) : ""), el("td", {}, save, cancel, remove));
+  return row;
+}
+
+async function loadParties() {
+  const parties = await api("/api/parties").catch((err) => { showError(err); return null; });
+  if (!parties) return;
+  const body = $("#p-rows");
+  const dirty = new Map([...body.querySelectorAll("tr.dirty")].map((r) => [r.dataset.id, r]));   // keep unsaved edits
+  const fresh = [...body.querySelectorAll('tr.dirty[data-id=""]')];
+  body.replaceChildren(...parties.map((p) => dirty.get(String(p.id)) || partyRow(p)), ...fresh);
+  $("#p-none").hidden = !!body.children.length;
+  $("#d-names").replaceChildren(...parties.map((p) => el("option", { value: p.name })));
+}
+$("#p-add").addEventListener("click", () => {
+  const row = partyRow({});
+  $("#p-rows").append(row);
+  $("#p-none").hidden = true;
+  row.querySelector("input").focus();
+});
+
+let domainAsk = 0;
+async function loadDomains() {
+  const mine = ++domainAsk;
+  const data = await api("/api/domains?q=" + encodeURIComponent($("#d-filter").value)).catch(() => null);
+  if (!data || mine !== domainAsk) return;
+  $("#d-total").textContent = String(data.total);
+  const changed = () => { loadParties(); loadDomains(); loadInfo(); };
+  $("#d-rows").replaceChildren(...data.domains.map((d) => el("tr", {},
+    el("td", {}, d.domain), el("td", {}, String(d.emails)), el("td", {}, String(d.sent)), el("td", { class: "when" }, short(d.last)),
+    el("td", {}, adderControls(d, changed)),
+    el("td", {}, el("button", { type: "button", onclick: async () => {
+      try { await api("/api/domains/ignore", { domain: d.domain, ignore: true }); loadDomains(); } catch (err) { showError(err); }
+    } }, "Ignore")))));
+  $("#d-ignored-n").textContent = String(data.ignored.length);
+  $("#d-ignored").replaceChildren(...data.ignored.map((d) => el("div", { class: "adder" }, d,
+    el("button", { type: "button", onclick: async () => { await api("/api/domains/ignore", { domain: d, ignore: false }); loadDomains(); } }, "Undo"))));
+}
+let filtering = null;
+$("#d-filter").addEventListener("input", () => { clearTimeout(filtering); filtering = setTimeout(loadDomains, 200); });
+
+// ------------------------------------------------ scan
+function renderLog(lines) {
+  const out = [];
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    if (line.startsWith("!! ERROR:")) out.push(el("div", { class: "err" }, line.slice(3)));
+    else if (line.startsWith("!! FIX:")) out.push(el("div", { class: "fix" }, "What to do:" + line.slice(7)));
+    else if (line === "!! DETAILS >>>") {
+      const body = [];
+      while (++i < lines.length && lines[i] !== "!! <<<") body.push(lines[i]);
+      out.push(el("details", {}, el("summary", {}, "error details (click to open)"), el("pre", {}, body.join("\n"))));
+    } else out.push(el("div", {}, line || " "));
+  }
+  const box = $("#s-log");
+  box.replaceChildren(...out);
+  box.scrollTop = box.scrollHeight;
+}
+
+// grey = no run yet or stopped by you, orange = running, green = the last run passed, red = it failed
+function runState(s) {
+  const last = s.last;
+  if (s.running || s.alive) return { cls: "running", title: "Scanning..." };
+  if (!last) return { cls: "", title: s.dbError ? "MySQL: " + s.dbError : "No scan yet" };
+  const when = `${short(last.started_at)} (${last.source})`;
+  if (last.status === "running" || last.status === "stopping") return { cls: "failed", title: `The scan of ${when} never finished` };
+  if (last.status === "stopped") return { cls: "", title: `Last scan was stopped: ${when}` };
+  if (last.status === "ok") return { cls: "ok", title: `Last scan passed: ${when}` };
+  return { cls: "failed", title: `Last scan failed: ${when}${last.message ? " - " + last.message : ""}` };
+}
+
+let pollTimer = null;
+async function pollScan() {
+  clearTimeout(pollTimer);
+  const s = await api("/api/scan?since=" + Number(store.get("logSince", 0))).catch(() => null);
+  if (!s) { pollTimer = setTimeout(pollScan, 15000); return; }
+  renderLog(s.log);
+  const run = runState(s), running = run.cls === "running";
+  $("#s-status").className = "status-dot " + run.cls;
+  $("#s-status").title = run.title;
+  $("#s-spinner").hidden = !running;
+  state.stopping = running && s.stopping;
+  $("#s-state").textContent = !running ? (s.last ? run.title : "") : state.stopping ? "stopping..." : "scanning...";
+  const stop = $("#s-stop");
+  stop.hidden = !running;
+  stop.textContent = state.stopping ? "Stop now" : "Stop";
+  $("#s-run").disabled = $("#s-clear").disabled = s.running;
+  if (!running && state.wasRunning) loadInfo();
+  state.wasRunning = running;
+  pollTimer = setTimeout(pollScan, running ? 1500 : 15000);
+}
+$("#s-run").addEventListener("click", async () => {
+  const mailboxes = [...document.querySelectorAll("#s-boxes input:checked")].map((i) => i.value);
+  try { await api("/api/scan", { mailboxes, days: Number($("#s-days").value) }); pollScan(); } catch (err) { showError(err); }
+});
+$("#s-stop").addEventListener("click", async (e) => {
+  const force = !!state.stopping;
+  if (force && !confirm("End it now, without waiting? The emails read since the last save (up to 100) are not kept.")) return;
+  e.target.disabled = true;
+  try { await api("/api/scan/stop", { force }); } catch (err) { showError(err); }
+  e.target.disabled = false;
+  pollScan();
+});
+$("#s-clear").addEventListener("click", async (e) => {
+  e.preventDefault();                            // the button sits in the log's fold-out header
+  if (!confirm("Empty the log file? (The previous contents are kept once as logs/scan.log.bak.)")) return;
+  try { await api("/api/log/clear", {}); $("#s-log").replaceChildren(); pollScan(); } catch (err) { showError(err); }
+});
+
+async function loadChecks() {
+  const checks = await api("/api/checks").catch(() => null);
+  const names = { mysql: "MySQL80", outlook: "Classic Outlook", server: "Server in a normal cmd" };
+  $("#c-list").replaceChildren(...(checks ? Object.entries(checks).map(([key, c]) => el("span", { title: c.text },
+    el("span", { class: "status-dot " + (c.ok ? "ok" : "failed") }), " " + (c.ok ? names[key] : c.text)))
+    : [el("span", { class: "error" }, "could not check")]));
+}
+
+// ------------------------------------------------ settings: colours
+document.querySelectorAll('input[name="theme"]').forEach((r) => {
+  r.checked = r.value === (document.documentElement.dataset.theme || "light");
+  r.addEventListener("change", () => {
+    document.documentElement.dataset.theme = r.value;
+    try { localStorage.setItem("cms.theme", r.value); } catch { /* ignore */ }
+  });
+});
+
+// ------------------------------------------------ start (Ask opens first; #party=<id> comes back to that one)
+loadInfo().then(() => {
+  ask();
+  const match = location.hash.match(/^#party=(\d+)$/);
+  if (match) showParty(Number(match[1]));
+}).catch((err) => { $("#ask-hint").textContent = err.message; $("#ask-hint").className = "error"; });
+pollScan();
+$("#q").focus();

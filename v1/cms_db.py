@@ -1,0 +1,690 @@
+"""MySQL side of CMS Massarius v1: settings, connection, tables and queries.
+
+Tables (database from config/settings.json, default cms_v1):
+  emails            one row per email per mailbox; unique on (account, message_id)
+  email_addresses   who is on each email (from / to / cc), with the domain: how an email is linked to a party
+  attachments       the attachment files a scan saved to disk (see attachments.py)
+  parties           the SSPs, publishers, clients ... you ask about            (your list)
+  party_matches     the email domains or addresses that belong to a party      (your list)
+  ignored_domains   domains you do not want on the list; their attachments are not saved   (your list)
+  email_shapes      each email's sender and subject with dates / numbers taken out: how reports are recognised
+  report_rules      the sender + subject shape you said is a report, or is not                (your list)
+  runs              every scan
+
+The MySQL login comes from the credentials file named in settings.json; it is never printed.
+"""
+import json
+import os
+import re
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent                      # the v1 folder
+REPO = ROOT.parent
+SETTINGS_FILE = ROOT / "config" / "settings.json"
+STEPS_FILE = REPO / "steps.md"
+
+DEFAULT_SETTINGS = {
+    "port": 8780, "credentialsPath": r"C:\dev\credentials", "mysqlCredentialsFile": "mysql.json",
+    "database": "cms_v1", "mailboxes": [], "days": 1, "scheduleTimes": ["09:00", "17:00"],
+    "saveAttachments": True, "attachmentsPath": r"C:\Dev\CMS_attachments", "ourDomains": ["massarius.com"],
+}
+
+KINDS = ["ssp", "publisher", "client", "agency", "supplier", "other"]
+# public mail providers: a whole domain of these is never one party - give the full address instead
+PUBLIC_DOMAINS = {"gmail.com", "googlemail.com", "outlook.com", "hotmail.com", "live.com", "yahoo.com", "icloud.com",
+                  "me.com", "aol.com", "proton.me", "protonmail.com", "gmx.com", "ziggo.nl", "kpnmail.nl"}
+
+
+def read_settings():
+    settings = dict(DEFAULT_SETTINGS)
+    try:
+        settings.update(json.loads(SETTINGS_FILE.read_text(encoding="utf-8-sig")))
+    except (OSError, ValueError):
+        pass
+    if os.environ.get("CMS_DATABASE"):              # e.g. cms_v1_test for looking at the page with made-up data
+        settings["database"] = os.environ["CMS_DATABASE"]
+    return settings
+
+
+def version():
+    """The 'version:' line of steps.md (top of the repo)."""
+    try:
+        for line in STEPS_FILE.read_text(encoding="utf-8").splitlines():
+            if line.lower().startswith("version:"):
+                return line.split(":", 1)[1].strip()
+    except OSError:
+        pass
+    return ""
+
+
+def credentials_file(settings, key):
+    """The file in credentialsPath (settings.json), else the repo's own credentials folder (git-ignored)."""
+    path = Path(settings["credentialsPath"]) / settings[key]
+    local = REPO / "credentials" / settings[key]
+    return local if not path.exists() and local.exists() else path
+
+
+# ---------------------------------------------------------------- connection
+
+def connect(settings=None, database=None):
+    import MySQLdb
+    settings = settings or read_settings()
+    raw = json.loads(credentials_file(settings, "mysqlCredentialsFile").read_text(encoding="utf-8-sig"))
+
+    def pick(*names, default=None):
+        for n in names:
+            if raw.get(n) not in (None, ""):
+                return raw[n]
+        return default
+
+    conn = MySQLdb.connect(host=str(pick("host", "hostname", "server")), port=int(pick("port", default=3306)),
+                           user=str(pick("user", "username", "login")),
+                           password=str(pick("password", "passwd", "pwd")), charset="utf8mb4")
+    db = database or settings["database"]
+    cur = conn.cursor()
+    cur.execute(f"CREATE DATABASE IF NOT EXISTS `{db}` DEFAULT CHARACTER SET utf8mb4")
+    cur.execute(f"USE `{db}`")
+    return conn
+
+
+# ---------------------------------------------------------------- tables
+
+TABLE_END = ") DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci"
+
+TABLES = {
+    "emails": """
+  id               BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+  account          VARCHAR(190)  NOT NULL,
+  message_id       VARCHAR(500)  NOT NULL,
+  folder           VARCHAR(500)  NULL,
+  sent_on          DATETIME      NULL,
+  received_at      DATETIME      NULL,
+  from_name        VARCHAR(255)  NULL,
+  from_email       VARCHAR(255)  NULL,
+  to_recipients    TEXT          NULL,
+  cc_recipients    TEXT          NULL,
+  subject          VARCHAR(1000) NULL,
+  body             MEDIUMTEXT    NULL,
+  attachment_count INT           NOT NULL DEFAULT 0,
+  attachment_names TEXT          NULL,
+  conversation_id  VARCHAR(255)  NULL,
+  categories       VARCHAR(500)  NULL,
+  importance       TINYINT       NULL,
+  is_read          TINYINT       NULL,
+  entry_id         VARCHAR(512)  NULL,
+  store_id         TEXT          NULL,
+  run_id           INT UNSIGNED  NULL COMMENT 'the scan that first stored this email',
+  duplicate_of     BIGINT UNSIGNED NULL COMMENT 'the same email, first stored from another mailbox',
+  also_in          VARCHAR(600)  NULL COMMENT 'the other mailboxes that hold the same email',
+  loaded_at        DATETIME      NOT NULL,
+  updated_at       DATETIME      NULL,
+  UNIQUE KEY uq_account_message (account, message_id),
+  KEY ix_received (received_at),
+  KEY ix_message (message_id(191))""",
+    "email_addresses": """
+  email_id BIGINT UNSIGNED NOT NULL,
+  role     ENUM('from','to','cc') NOT NULL,
+  address  VARCHAR(190) NOT NULL,
+  domain   VARCHAR(190) NOT NULL,
+  PRIMARY KEY (email_id, role, address),
+  KEY ix_domain (domain),
+  KEY ix_address (address),
+  CONSTRAINT fk_addresses_email FOREIGN KEY (email_id) REFERENCES emails (id) ON DELETE CASCADE""",
+    "attachments": """
+  id         BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+  email_id   BIGINT UNSIGNED NOT NULL,
+  file_name  VARCHAR(255)    NOT NULL COMMENT 'the name in the email',
+  kind       VARCHAR(10)     NOT NULL COMMENT 'pdf, excel or picture',
+  size_bytes INT UNSIGNED    NOT NULL,
+  sha256     CHAR(64)        NOT NULL,
+  saved_path VARCHAR(600)    NOT NULL,
+  saved_on   DATETIME        NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  UNIQUE KEY uq_email_file (email_id, sha256),
+  KEY ix_sha (sha256),
+  CONSTRAINT fk_attachments_email FOREIGN KEY (email_id) REFERENCES emails (id) ON DELETE CASCADE""",
+    "parties": """
+  id         INT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+  name       VARCHAR(120) NOT NULL,
+  kind       VARCHAR(20)  NOT NULL DEFAULT 'other',
+  notes      VARCHAR(500) NULL,
+  created_on DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_on DATETIME     NULL ON UPDATE CURRENT_TIMESTAMP,
+  UNIQUE KEY uq_name (name)""",
+    "party_matches": """
+  id         INT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+  party_id   INT UNSIGNED NOT NULL,
+  match_text VARCHAR(190) NOT NULL COMMENT 'a domain (mobkoi.com) or one full address, lower case',
+  UNIQUE KEY uq_match (match_text),
+  CONSTRAINT fk_matches_party FOREIGN KEY (party_id) REFERENCES parties (id) ON DELETE CASCADE""",
+    "ignored_domains": """
+  domain     VARCHAR(190) NOT NULL PRIMARY KEY,
+  created_on DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP""",
+    "email_shapes": """
+  email_id BIGINT UNSIGNED NOT NULL PRIMARY KEY,
+  sender   VARCHAR(190) NOT NULL,
+  shape    VARCHAR(190) NOT NULL COMMENT 'empty = reply, forward or no subject: never a report',
+  KEY ix_report (sender, shape),
+  CONSTRAINT fk_shapes_email FOREIGN KEY (email_id) REFERENCES emails (id) ON DELETE CASCADE""",
+    "report_rules": """
+  sender     VARCHAR(190) NOT NULL,
+  shape      VARCHAR(190) NOT NULL,
+  status     ENUM('report','not') NOT NULL,
+  created_on DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (sender, shape)""",
+    "runs": """
+  id          INT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+  started_at  DATETIME     NOT NULL,
+  finished_at DATETIME     NULL,
+  source      VARCHAR(20)  NOT NULL COMMENT 'schedule, page or cli',
+  days        INT          NULL,
+  mailboxes   TEXT         NULL,
+  status      VARCHAR(20)  NOT NULL DEFAULT 'running' COMMENT 'running, stopping, ok, failed, stopped',
+  emails_read INT          NOT NULL DEFAULT 0,
+  emails_new  INT          NOT NULL DEFAULT 0,
+  message     VARCHAR(500) NULL,
+  KEY ix_started (started_at)""",
+}
+
+
+def ensure_tables(conn):
+    cur = conn.cursor()
+    cur.execute("SELECT TABLE_NAME FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE()")
+    present = {r[0].lower() for r in cur.fetchall()}
+    for name, columns in TABLES.items():                    # in this order: a table before those that point at it
+        if name not in present:
+            cur.execute(f"CREATE TABLE IF NOT EXISTS {name} ({columns}\n{TABLE_END}")
+    conn.commit()
+    fill_shapes(conn)               # emails stored before reports existed, or by a scan started before that
+
+
+def _rows(cur):
+    names = [c[0] for c in cur.description]
+    return [dict(zip(names, r)) for r in cur.fetchall()]
+
+
+# ---------------------------------------------------------------- writing emails
+
+EMAIL_COLUMNS = ["account", "message_id", "folder", "sent_on", "received_at", "from_name", "from_email",
+                 "to_recipients", "cc_recipients", "subject", "body", "attachment_count", "attachment_names",
+                 "conversation_id", "categories", "importance", "is_read", "entry_id", "store_id", "run_id",
+                 "loaded_at"]
+REFRESHED = [c for c in EMAIL_COLUMNS if c not in ("account", "message_id", "loaded_at", "run_id")]
+
+IN_BRACKETS = re.compile(r"<\s*([^<>;,\s]+@[^<>;,\s]+)\s*>")
+
+
+def addresses_of(row):
+    """[(role, address, domain)] of one email, lower case. Recipients are stored as 'Name <address>; ...'."""
+    found = []
+    sender = (row.get("from_email") or "").strip().lower()
+    if "@" in sender and not sender.startswith("/"):
+        found.append(("from", sender))
+    for role, column in (("to", "to_recipients"), ("cc", "cc_recipients")):
+        found += [(role, a.lower()) for a in IN_BRACKETS.findall(row.get(column) or "")]
+    out, seen = [], set()
+    for role, address in found:
+        address = address.strip(".'\"")[:190]
+        domain = address.rsplit("@", 1)[-1]
+        if domain and (role, address) not in seen:
+            seen.add((role, address))
+            out.append((role, address, domain))
+    return out
+
+
+def save_addresses(conn, ids_and_rows):
+    """Replaces the address rows of these emails. ids_and_rows: [(email_id, row)]."""
+    cur = conn.cursor()
+    ids = [i for i, _row in ids_and_rows]
+    for start in range(0, len(ids), 500):
+        chunk = ids[start:start + 500]
+        cur.execute(f"DELETE FROM email_addresses WHERE email_id IN ({','.join(['%s'] * len(chunk))})", chunk)
+    values = [(i, role, address, domain) for i, row in ids_and_rows for role, address, domain in addresses_of(row)]
+    if values:                                      # IGNORE: addresses MySQL treats as equal (accents) count once
+        cur.executemany("INSERT IGNORE INTO email_addresses (email_id, role, address, domain) VALUES (%s, %s, %s, %s)",
+                        values)
+    conn.commit()
+
+
+def save_emails(conn, rows):
+    """Insert new emails and refresh the ones already there (same row id), with their addresses and saved files.
+    All rows of one call are of one mailbox. Returns (new, refreshed)."""
+    if not rows:
+        return 0, 0
+    cur = conn.cursor()
+    account = rows[0]["account"]
+    ids = [r["message_id"] for r in rows]
+
+    def stored():
+        found = {}
+        for start in range(0, len(ids), 500):
+            chunk = ids[start:start + 500]
+            cur.execute(f"SELECT message_id, id FROM emails WHERE account = %s AND message_id IN "
+                        f"({','.join(['%s'] * len(chunk))})", [account] + chunk)
+            found.update(cur.fetchall())
+        return found
+
+    before = len(stored())
+    sql = (f"INSERT INTO emails ({', '.join(EMAIL_COLUMNS)}) VALUES ({', '.join(['%s'] * len(EMAIL_COLUMNS))}) AS new "
+           f"ON DUPLICATE KEY UPDATE {', '.join(f'{c} = new.{c}' for c in REFRESHED)}, updated_at = new.loaded_at")
+    cur.executemany(sql, [[r.get(c) for c in EMAIL_COLUMNS] for r in rows])
+    conn.commit()
+    now_stored = stored()
+    saved = [(now_stored[r["message_id"]], r) for r in rows if r["message_id"] in now_stored]
+    save_addresses(conn, saved)
+    save_shapes(conn, saved)
+    for row in rows:
+        for f in row.get("files") or []:
+            if row["message_id"] in now_stored:
+                cur.execute("INSERT INTO attachments (email_id, file_name, kind, size_bytes, sha256, saved_path) "
+                            "VALUES (%s, %s, %s, %s, %s, %s) AS new ON DUPLICATE KEY UPDATE saved_path = new.saved_path",
+                            (now_stored[row["message_id"]], f["file_name"][:255], f["kind"], f["size"], f["sha256"],
+                             f["path"][:600]))
+    conn.commit()
+    return len(rows) - before, before
+
+
+def attachment_hashes(conn):
+    """{sha256: path} of the files already saved."""
+    cur = conn.cursor()
+    cur.execute("SELECT sha256, saved_path FROM attachments")
+    return dict(cur.fetchall())
+
+
+def mark_duplicates(conn):
+    """Emails with the same Message-ID are one email seen in several mailboxes. The first one stored is the
+    original; the others get duplicate_of = its id. All of them get also_in = the other mailboxes."""
+    cur = conn.cursor()
+    cur.execute("SELECT e.id, e.message_id, e.account, e.duplicate_of, e.also_in FROM emails e "
+                "JOIN (SELECT message_id FROM emails GROUP BY message_id HAVING COUNT(*) > 1) d "
+                "ON d.message_id = e.message_id ORDER BY e.id")
+    groups = {}
+    for row in cur.fetchall():
+        groups.setdefault(row[1], []).append(row)
+    changes, copies = [], 0
+    for rows in groups.values():
+        original = rows[0][0]
+        accounts = [r[2] for r in rows]
+        for email_id, _mid, account, duplicate_of, also_in in rows:
+            dup = None if email_id == original else original
+            others = "; ".join(a for a in accounts if a != account)[:600] or None
+            copies += dup is not None
+            if (dup, others) != (duplicate_of, also_in):
+                changes.append((dup, others, email_id))
+    if changes:
+        cur.executemany("UPDATE emails SET duplicate_of = %s, also_in = %s WHERE id = %s", changes)
+    conn.commit()
+    return copies
+
+
+# ---------------------------------------------------------------- reports
+
+# replies, forwards, meeting answers and out-of-office notes repeat their subject too, but are not reports
+NOT_A_REPORT = re.compile(r"^(re|fw|fwd|aw|wg|antw|antwoord|doorst|sv|tr|accepted|declined|tentative|cancell?ed|"
+                          r"automatic reply|automatisch antwoord|out of office|geaccepteerd|geweigerd)\s*(\[\d+\])?\s*:")
+CALENDAR = re.compile(r"\b(january|february|march|april|may|june|july|august|september|october|november|december|"
+                      r"jan|feb|mar|apr|jun|jul|aug|sept?|oct|nov|dec|januari|februari|maart|mrt|mei|juni|juli|"
+                      r"augustus|oktober|okt|monday|tuesday|wednesday|thursday|friday|saturday|sunday|mon|tue|wed|thu|"
+                      r"fri|maandag|dinsdag|woensdag|donderdag|vrijdag|zaterdag|zondag)\b")
+OFTEN = 4                       # this many with one shape from one sender: offered as a likely report
+
+
+def subject_shape(subject):
+    """'Daily report 01 Dec 2026' -> 'daily report #': the same for every issue. '' = never a report."""
+    text = " ".join(str(subject or "").lower().split())
+    if not text or NOT_A_REPORT.match(text):
+        return ""
+    text = re.sub(r"\w*\d\w*", "#", CALENDAR.sub("#", text))       # any word with a digit: dates, numbers, ids
+    return re.sub(r"#(?:\W{0,3}#)+", "#", text)[:190]
+
+
+def save_shapes(conn, ids_and_rows):
+    values = [(i, (row.get("from_email") or "").strip().lower()[:190], subject_shape(row.get("subject")))
+              for i, row in ids_and_rows]
+    if values:
+        conn.cursor().executemany("INSERT INTO email_shapes (email_id, sender, shape) VALUES (%s, %s, %s) AS new "
+                                  "ON DUPLICATE KEY UPDATE sender = new.sender, shape = new.shape", values)
+    conn.commit()
+
+
+def fill_shapes(conn):
+    cur = conn.cursor()
+    cur.execute("SELECT e.id, e.from_email, e.subject FROM emails e LEFT JOIN email_shapes s ON s.email_id = e.id "
+                "WHERE s.email_id IS NULL")
+    save_shapes(conn, [(r[0], {"from_email": r[1], "subject": r[2]}) for r in cur.fetchall()])
+
+
+# join for a query on emails e: r.sender is filled when the email is one of your reports
+REPORT_JOIN = ("LEFT JOIN email_shapes s ON s.email_id = e.id "
+               "LEFT JOIN report_rules r ON r.sender = s.sender AND r.shape = s.shape AND r.status = 'report' ")
+
+
+def report_groups(conn, our_domains):
+    """{"likely": [...], "reports": [...], "dismissed": [...]}, one entry per sender + subject shape:
+    how many, on how many days, and the latest one. "likely" = at least OFTEN, not decided yet."""
+    cur = conn.cursor()
+    cur.execute("SELECT s.sender, s.shape, r.status, e.id, e.received_at, e.from_name, e.subject, "
+                "e.entry_id IS NOT NULL FROM email_shapes s JOIN emails e ON e.id = s.email_id "
+                "LEFT JOIN report_rules r ON r.sender = s.sender AND r.shape = s.shape "
+                "WHERE e.duplicate_of IS NULL AND s.shape <> '' ORDER BY e.received_at DESC, e.id DESC")
+    groups = {}
+    for sender, shape, status, email_id, received, from_name, subject, can_open in cur.fetchall():
+        group = groups.get((sender, shape))
+        if group is None:
+            group = groups[sender, shape] = {
+                "sender": sender, "shape": shape, "status": status, "id": email_id, "last": received,
+                "from_name": from_name, "subject": subject, "can_open": bool(can_open), "count": 0, "days": set(),
+                "ours": sender.rsplit("@", 1)[-1] in our_domains}
+        group["count"] += 1
+        group["days"].add(received.date() if received else None)
+    out = {"likely": [], "reports": [], "dismissed": []}
+    for group in groups.values():                   # already newest first
+        group["days"] = len(group["days"])
+        status = group.pop("status")
+        if status:
+            out["reports" if status == "report" else "dismissed"].append(group)
+        elif group["count"] >= OFTEN:
+            out["likely"].append(group)
+    out["likely"].sort(key=lambda g: -g["count"])
+    return out
+
+
+def set_report(conn, sender, shape, status):
+    """status 'report', 'not', or empty to forget the choice."""
+    sender, shape = str(sender or "").strip().lower(), str(shape or "")
+    if not shape or status not in ("report", "not", "", None):
+        raise ValueError("not a report that can be set")
+    cur = conn.cursor()
+    if status:
+        cur.execute("INSERT INTO report_rules (sender, shape, status) VALUES (%s, %s, %s) AS new "
+                    "ON DUPLICATE KEY UPDATE status = new.status", (sender[:190], shape[:190], status))
+    else:
+        cur.execute("DELETE FROM report_rules WHERE sender = %s AND shape = %s", (sender, shape))
+    conn.commit()
+
+
+# ---------------------------------------------------------------- parties (SSPs, publishers, clients ...)
+
+DOMAIN = re.compile(r"^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)+$")
+
+
+def clean_match(text, our_domains):
+    """'@Mobkoi.com ' -> 'mobkoi.com'; a full address stays an address. ValueError with the reason when unusable."""
+    match = (text or "").strip().lower().lstrip("@")
+    local, at, domain = match.rpartition("@")
+    if not DOMAIN.match(domain) or (at and (not local or " " in local or "@" in local)):
+        raise ValueError(f"'{text}' is not a domain (like mobkoi.com) or an email address")
+    if domain in our_domains:
+        raise ValueError(f"{domain} is your own domain, so it cannot belong to someone else")
+    if not at and domain in PUBLIC_DOMAINS:
+        raise ValueError(f"{domain} is a public mail provider: give the full address instead")
+    return match
+
+
+def _where(matches):
+    """SQL condition on email_addresses (alias a) for these matches."""
+    parts, args = [], []
+    for match in matches:
+        if "@" in match:
+            parts.append("a.address = %s")
+            args.append(match)
+        else:                                       # the domain itself and anything under it (mail.mobkoi.com)
+            parts.append("a.domain = %s OR a.domain LIKE %s")
+            args += [match, "%." + match.replace("_", r"\_")]
+    return "(" + " OR ".join(parts or ["FALSE"]) + ")", args
+
+
+def list_parties(conn, ids=None):
+    """The parties by name, each with its matches, number of emails and the latest one; reports are counted
+    apart (reports, last_report)."""
+    cur = conn.cursor()
+    cur.execute("SELECT id, name, kind, notes FROM parties ORDER BY name")
+    parties = [p for p in _rows(cur) if ids is None or p["id"] in ids]
+    cur.execute("SELECT party_id, match_text FROM party_matches ORDER BY match_text")
+    matches = {}
+    for party_id, match in cur.fetchall():
+        matches.setdefault(party_id, []).append(match)
+    for p in parties:
+        p["matches"] = matches.get(p["id"], [])
+        where, args = _where(p["matches"])
+        cur.execute("SELECT COUNT(DISTINCT IF(r.sender IS NULL, e.id, NULL)), "
+                    "MAX(IF(r.sender IS NULL, e.received_at, NULL)), "
+                    "COUNT(DISTINCT IF(r.sender IS NULL, NULL, e.id)), MAX(IF(r.sender IS NULL, NULL, e.received_at)) "
+                    f"FROM email_addresses a JOIN emails e ON e.id = a.email_id {REPORT_JOIN}"
+                    f"WHERE e.duplicate_of IS NULL AND {where}", args)
+        p["emails"], p["last"], p["reports"], p["last_report"] = cur.fetchone()
+    return parties
+
+
+def save_party(conn, data, our_domains):
+    """Add (no id) or change a party and its matches. Returns its id."""
+    import MySQLdb
+    name = " ".join(str(data.get("name") or "").split())[:120]
+    kind = str(data.get("kind") or "other")
+    if not name:
+        raise ValueError("give it a name")
+    if kind not in KINDS:
+        raise ValueError(f"the type must be one of: {', '.join(KINDS)}")
+    matches = sorted({clean_match(m, our_domains) for m in data.get("matches") or [] if str(m).strip()})
+    notes = str(data.get("notes") or "")[:500]
+    cur = conn.cursor()
+    try:
+        if data.get("id"):
+            party_id = int(data["id"])
+            cur.execute("SELECT 1 FROM parties WHERE id = %s", (party_id,))
+            if not cur.fetchone():
+                raise ValueError("that one is no longer on the list")
+            cur.execute("UPDATE parties SET name = %s, kind = %s, notes = %s WHERE id = %s",
+                        (name, kind, notes, party_id))
+            cur.execute("DELETE FROM party_matches WHERE party_id = %s", (party_id,))
+        else:
+            cur.execute("INSERT INTO parties (name, kind, notes) VALUES (%s, %s, %s)", (name, kind, notes))
+            party_id = cur.lastrowid
+        for match in matches:
+            cur.execute("SELECT p.name FROM party_matches m JOIN parties p ON p.id = m.party_id WHERE m.match_text = %s",
+                        (match,))
+            other = cur.fetchone()
+            if other:
+                raise ValueError(f"{match} already belongs to {other[0]}")
+            cur.execute("INSERT INTO party_matches (party_id, match_text) VALUES (%s, %s)", (party_id, match))
+            cur.execute("DELETE FROM ignored_domains WHERE domain = %s", (match,))
+    except MySQLdb.IntegrityError:
+        conn.rollback()
+        raise ValueError(f"there is already one called {name}")
+    except ValueError:
+        conn.rollback()
+        raise
+    conn.commit()
+    return party_id
+
+
+def add_match(conn, party_id, match, our_domains):
+    party = list_parties(conn, [int(party_id)])
+    if not party:
+        raise ValueError("that one is no longer on the list")
+    return save_party(conn, dict(party[0], matches=party[0]["matches"] + [match]), our_domains)
+
+
+def delete_party(conn, party_id):
+    conn.cursor().execute("DELETE FROM parties WHERE id = %s", (int(party_id),))
+    conn.commit()
+
+
+def party_emails(conn, party_id, limit=100, offset=0, reports=False):
+    """(party, emails) - the emails from, to or copying the party, newest first, copies in other mailboxes once.
+    Each email says its direction: 'from them', 'to them' or 'copied to them'. Reports are left out;
+    reports=True gives those instead."""
+    found = list_parties(conn, [int(party_id)])
+    if not found:
+        return None, []
+    party = found[0]
+    where, args = _where(party["matches"])
+    cur = conn.cursor()
+    cur.execute("SELECT e.id, e.received_at, e.account, e.also_in, e.from_name, e.from_email, e.subject, "
+                "e.attachment_count, e.entry_id IS NOT NULL AS can_open, "
+                "MAX(a.role = 'from') AS is_from, MAX(a.role = 'to') AS is_to "
+                f"FROM email_addresses a JOIN emails e ON e.id = a.email_id {REPORT_JOIN}"
+                f"WHERE e.duplicate_of IS NULL AND r.sender IS {'NOT ' if reports else ''}NULL AND {where} "
+                "GROUP BY e.id ORDER BY e.received_at DESC, e.id DESC LIMIT %s OFFSET %s",
+                args + [int(limit), int(offset)])
+    emails = _rows(cur)
+    for e in emails:
+        is_from, is_to = e.pop("is_from"), e.pop("is_to")
+        e["direction"] = "from them" if is_from else "to them" if is_to else "copied to them"
+        e["can_open"] = bool(e["can_open"])
+    return party, emails
+
+
+def get_email(conn, email_id):
+    cur = conn.cursor()
+    cur.execute("SELECT id, account, also_in, folder, sent_on, received_at, from_name, from_email, to_recipients, "
+                "cc_recipients, subject, body, attachment_names, entry_id, store_id FROM emails WHERE id = %s",
+                (int(email_id),))
+    found = _rows(cur)
+    if not found:
+        return None
+    email = found[0]
+    cur.execute("SELECT file_name, kind, size_bytes, saved_path FROM attachments WHERE email_id = %s ORDER BY id",
+                (email["id"],))
+    email["files"] = _rows(cur)
+    cur.execute("SELECT s.sender, s.shape, r.status FROM email_shapes s "
+                "LEFT JOIN report_rules r ON r.sender = s.sender AND r.shape = s.shape "
+                "WHERE s.email_id = %s AND s.shape <> ''", (email["id"],))
+    found = _rows(cur)
+    email["report"] = found[0] if found else None           # None: a reply or forward, never a report
+    if found:
+        cur.execute("SELECT COUNT(*) FROM email_shapes s JOIN emails e ON e.id = s.email_id "
+                    "WHERE e.duplicate_of IS NULL AND s.sender = %s AND s.shape = %s",
+                    (found[0]["sender"], found[0]["shape"]))
+        email["report"]["count"] = cur.fetchone()[0]
+    return email
+
+
+# ---------------------------------------------------------------- domains not on the list yet
+
+def ignored_domains(conn):
+    cur = conn.cursor()
+    cur.execute("SELECT domain FROM ignored_domains ORDER BY domain")
+    return [r[0] for r in cur.fetchall()]
+
+
+def set_ignored(conn, domain, ignore, our_domains):
+    cur = conn.cursor()
+    if ignore:
+        domain = clean_match(domain, our_domains) if domain not in PUBLIC_DOMAINS else domain
+        cur.execute("INSERT IGNORE INTO ignored_domains (domain) VALUES (%s)", (domain,))
+    else:
+        cur.execute("DELETE FROM ignored_domains WHERE domain = %s", (domain,))
+    conn.commit()
+
+
+def new_domains(conn, our_domains, text="", limit=50):
+    """(how many, the busiest) email domains that are not yours, not ignored and not on a party:
+    {domain, emails, sent (emails from them), last, public}."""
+    cur = conn.cursor()
+    cur.execute("SELECT match_text FROM party_matches")
+    taken = {r[0] for r in cur.fetchall() if "@" not in r[0]}
+    skip = set(ignored_domains(conn))
+    cur.execute("SELECT a.domain, COUNT(DISTINCT e.id), COUNT(DISTINCT IF(a.role = 'from', e.id, NULL)), "
+                "MAX(e.received_at) FROM email_addresses a JOIN emails e ON e.id = a.email_id "
+                "WHERE e.duplicate_of IS NULL AND a.domain LIKE %s GROUP BY a.domain",
+                ("%" + (text or "").strip().lower().replace("%", r"\%").replace("_", r"\_") + "%",))
+
+    def covered(domain, listed):
+        return any(domain == d or domain.endswith("." + d) for d in listed)
+
+    found = [{"domain": d, "emails": n, "sent": sent, "last": last, "public": d in PUBLIC_DOMAINS}
+             for d, n, sent, last in cur.fetchall()
+             if not covered(d, our_domains) and not covered(d, skip) and not covered(d, taken)]
+    found.sort(key=lambda r: (-r["emails"], r["domain"]))
+    return len(found), found[:limit]
+
+
+def search(conn, text, our_domains):
+    """What 'Ask about ...' finds: parties whose name or domain holds the text, and loose domains that do."""
+    q = (text or "").strip().lower()
+    if not q:
+        return {"parties": [], "domains": []}
+    parties = [p for p in list_parties(conn) if q in p["name"].lower() or any(q in m for m in p["matches"])]
+    parties.sort(key=lambda p: (p["name"].lower() != q, not p["name"].lower().startswith(q), p["name"].lower()))
+    return {"parties": parties, "domains": new_domains(conn, our_domains, q, 10)[1]}
+
+
+# ---------------------------------------------------------------- runs
+
+RUN_LOCK = "CONCAT('cms_scan.', DATABASE(), '.', %s)"      # a MySQL named lock per run, per database
+RUN_KEYS = "id, started_at, finished_at, source, days, mailboxes, status, emails_read, emails_new, message"
+
+
+def start_run(conn, source, days, mailboxes):
+    cur = conn.cursor()
+    cur.execute("INSERT INTO runs (started_at, source, days, mailboxes) VALUES (NOW(), %s, %s, %s)",
+                (source[:20], days, "; ".join(mailboxes)))
+    run_id = cur.lastrowid
+    # held while this run's connection lives: how the page tells a live run from one that was closed or crashed
+    cur.execute(f"SELECT GET_LOCK({RUN_LOCK}, 0)", (run_id,))
+    cur.fetchone()
+    conn.commit()
+    return run_id
+
+
+def finish_run(conn, run_id, status, emails_read=0, emails_new=0, message=""):
+    cur = conn.cursor()
+    cur.execute("UPDATE runs SET finished_at = NOW(), status = %s, emails_read = %s, emails_new = %s, message = %s "
+                "WHERE id = %s", (status, emails_read, emails_new, (message or "")[:500], run_id))
+    conn.commit()
+    cur.execute(f"SELECT RELEASE_LOCK({RUN_LOCK})", (run_id,))
+    cur.fetchone()
+
+
+def last_run(conn):
+    cur = conn.cursor()
+    cur.execute(f"SELECT {RUN_KEYS} FROM runs ORDER BY id DESC LIMIT 1")
+    found = _rows(cur)
+    return found[0] if found else None
+
+
+def open_runs(conn):
+    """The runs not finished yet: [{"id", "status": running or stopping, "alive": its process still holds on}]."""
+    conn.commit()                                           # see what other processes have written since
+    cur = conn.cursor()
+    cur.execute(f"SELECT id, status, IS_USED_LOCK({RUN_LOCK.replace('%s', 'runs.id')}) IS NOT NULL FROM runs "
+                "WHERE status IN ('running', 'stopping') ORDER BY id")
+    return [{"id": r[0], "status": r[1], "alive": bool(r[2])} for r in cur.fetchall()]
+
+
+def close_run(conn, run_id, message):
+    conn.cursor().execute("UPDATE runs SET status = 'stopped', finished_at = NOW(), message = %s "
+                          "WHERE id = %s AND status IN ('running', 'stopping')", (message[:500], run_id))
+    conn.commit()
+
+
+def request_stop(conn):
+    """'Stop': asks the live runs to end themselves, and closes the ones no longer running. Returns (asked, closed)."""
+    asked = closed = 0
+    for run in open_runs(conn):
+        if run["alive"]:
+            conn.cursor().execute("UPDATE runs SET status = 'stopping' WHERE id = %s AND status = 'running'",
+                                  (run["id"],))
+            conn.commit()
+            asked += 1
+        else:
+            close_run(conn, run["id"], "it was no longer running")
+            closed += 1
+    return asked, closed
+
+
+def stop_requested(conn, run_id):
+    conn.commit()
+    cur = conn.cursor()
+    cur.execute("SELECT status FROM runs WHERE id = %s", (run_id,))
+    row = cur.fetchone()
+    return bool(row) and row[0] != "running"
+
+
+def totals(conn):
+    cur = conn.cursor()
+    cur.execute("SELECT (SELECT COUNT(*) FROM emails WHERE duplicate_of IS NULL), (SELECT COUNT(*) FROM parties), "
+                "(SELECT MAX(received_at) FROM emails), "
+                f"(SELECT COUNT(*) FROM emails e {REPORT_JOIN}WHERE e.duplicate_of IS NULL AND r.sender IS NOT NULL)")
+    emails, parties, latest, reports = cur.fetchone()
+    return {"emails": emails, "parties": parties, "latest": latest, "reports": reports}

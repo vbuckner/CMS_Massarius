@@ -1,0 +1,132 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>CMS Massarius</title>
+<link rel="stylesheet" href="/web/style.css">
+<link rel="stylesheet" href="/web/dark.css">
+<script>
+  // light / dark / auto (same as Windows), chosen under the cog; set before the page draws, so no flash
+  try { document.documentElement.dataset.theme = localStorage.getItem("cms.theme") || "light"; }
+  catch (e) { document.documentElement.dataset.theme = "light"; }
+</script>
+</head>
+<body>
+<header>
+  <h1>CMS Massarius <span id="version" class="version"></span></h1>
+  <button id="info-btn" class="info-icon" type="button" aria-expanded="false" aria-controls="info-pop" title="About">i</button>
+  <div id="info-pop" class="info-pop" hidden>
+    <p>CMS Thoughts for Massarius, via email scanner.</p>
+    <p>Possibly a brain type interface.</p>
+    <p>Can run agents.</p>
+  </div>
+</header>
+
+<!-- The tabs only show / hide these sections: nothing is reloaded, so unsaved edits stay when you switch. -->
+<nav class="tabs">
+  <button data-tab="ask" class="active">Ask</button>
+  <button data-tab="parties">SSPs &amp; clients</button>
+  <button data-tab="reports">Reports</button>
+  <button data-tab="scan">Scan</button>
+  <button data-tab="settings" class="cog" title="Settings" aria-label="Settings">
+    <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path fill="currentColor" d="M19.43 12.98c.04-.32.07-.64.07-.98s-.03-.66-.07-.98l2.11-1.65a.5.5 0 0 0 .12-.64l-2-3.46a.5.5 0 0 0-.61-.22l-2.49 1a7.3 7.3 0 0 0-1.69-.98l-.38-2.65A.49.49 0 0 0 14 2h-4a.49.49 0 0 0-.49.42l-.38 2.65c-.61.25-1.17.59-1.69.98l-2.49-1a.5.5 0 0 0-.61.22l-2 3.46a.49.49 0 0 0 .12.64l2.11 1.65c-.04.32-.07.65-.07.98s.03.66.07.98l-2.11 1.65a.5.5 0 0 0-.12.64l2 3.46c.12.22.39.3.61.22l2.49-1c.52.4 1.08.73 1.69.98l.38 2.65c.03.24.24.42.49.42h4c.25 0 .46-.18.49-.42l.38-2.65c.61-.25 1.17-.59 1.69-.98l2.49 1c.23.09.49 0 .61-.22l2-3.46a.5.5 0 0 0-.12-.64l-2.11-1.65zM12 15.5A3.5 3.5 0 1 1 12 8.5a3.5 3.5 0 0 1 0 7z"/></svg>
+  </button>
+</nav>
+
+<main>
+  <!-- Ask -->
+  <section id="tab-ask" class="tab">
+    <input id="q" class="ask-box" type="search" autocomplete="off" placeholder="Ask about an SSP, publisher or client...">
+    <p id="ask-hint" class="muted"></p>
+    <div id="ask-found" class="found"></div>
+    <div id="ask-result"></div>
+  </section>
+
+  <!-- The list -->
+  <section id="tab-parties" class="tab" hidden>
+    <div class="tags-top">
+      <p class="muted">Who you ask about. An email belongs to one when an address on it (from, to or cc) is at one of its
+        domains, or is one of its addresses. One per line, e.g. <b>mobkoi.com</b> or <b>someone@gmail.com</b>.</p>
+      <button id="p-add" class="add-tag">Add one</button>
+    </div>
+    <table class="list tags-table parties-table">
+      <thead><tr><th>Name</th><th>Type</th><th>Domains / addresses</th><th>Notes</th><th>Emails</th><th></th></tr></thead>
+      <tbody id="p-rows"></tbody>
+    </table>
+    <p id="p-none" class="muted" hidden>Nothing on the list yet: add from the domains below.</p>
+
+    <div class="domains-head">
+      <h3>Domains not on the list yet <span id="d-total" class="count"></span></h3>
+      <input id="d-filter" type="search" placeholder="Filter domains">
+    </div>
+    <p class="muted">The busiest first. Give a name and <b>Add</b>: an existing name adds the domain to that one.
+      <b>Ignore</b> hides a domain, and later scans save no attachments from it.</p>
+    <datalist id="d-names"></datalist>
+    <table class="list domains-table">
+      <thead><tr><th>Domain</th><th>Emails</th><th>Sent by them</th><th>Latest</th><th>Add to the list as</th><th></th></tr></thead>
+      <tbody id="d-rows"></tbody>
+    </table>
+    <details class="ignored"><summary>Ignored domains <span id="d-ignored-n" class="count"></span></summary>
+      <div id="d-ignored"></div>
+    </details>
+  </section>
+
+  <!-- Reports -->
+  <section id="tab-reports" class="tab" hidden>
+    <p class="muted">Emails that arrive again and again with the same subject (dates and numbers may differ) from one
+      sender. Say which are reports: they are then kept apart from the emails of an SSP or client, and show only when you
+      open <b>Reports</b> there. Nothing is analysed. A monthly one that is not offered yet can be marked from the email
+      itself: open it on the Ask tab and press <b>This is a report</b>.</p>
+    <h3>Looks like a report <span id="r-likely-n" class="count"></span></h3>
+    <div id="r-likely" class="scroll"></div>
+    <h3>Your reports <span id="r-reports-n" class="count"></span></h3>
+    <div id="r-reports" class="scroll"></div>
+    <details class="ignored"><summary>Not reports <span id="r-dismissed-n" class="count"></span></summary>
+      <div id="r-dismissed" class="scroll"></div>
+    </details>
+  </section>
+
+  <!-- Scan -->
+  <section id="tab-scan" class="tab" hidden>
+    <div id="s-warn" class="warn" hidden></div>
+    <div class="scan-form">
+      <div class="scan-row">
+        <fieldset class="boxes"><legend>Mailboxes</legend><div id="s-boxes"></div></fieldset>
+        <div class="scan-controls">
+          <label>Days back <input id="s-days" type="number" min="1" max="365" value="1"></label>
+          <div class="buttons">
+            <button id="s-run" class="primary">Scan now</button>
+            <button id="s-stop" class="stop" type="button" hidden>Stop</button>
+          </div>
+          <p class="muted">Reads the ticked mailboxes in Outlook (read only). No AI: emails are linked to your list by
+            their addresses. <b>Stop</b> ends the scan after the email it is on and keeps what has been read.</p>
+          <div id="c-list" class="checks"></div>
+        </div>
+      </div>
+    </div>
+    <details id="s-logbox" class="logbox" open>
+      <summary>Log
+        <span id="s-status" class="status-dot" title="No run yet"></span>
+        <span id="s-spinner" class="rainbow-spinner" hidden title="Working...">
+          <span class="spin-ring"><i></i><i></i><i></i><i></i><i></i><i></i><i></i></span>
+        </span>
+        <span id="s-state" class="muted"></span>
+        <button id="s-clear" class="bin" type="button" title="Empty the log file (the previous contents are kept once as logs/scan.log.bak)">Clear log</button>
+      </summary>
+      <div id="s-log" class="log"></div>
+    </details>
+  </section>
+
+  <section id="tab-settings" class="tab" hidden>
+    <div class="display-box">
+      <h3>Colours</h3>
+      <label><input type="radio" name="theme" value="light"> Light</label>
+      <label><input type="radio" name="theme" value="dark"> Dark</label>
+      <label><input type="radio" name="theme" value="auto"> Same as Windows</label>
+    </div>
+  </section>
+</main>
+<script src="/web/app.js"></script>
+</body>
+</html>

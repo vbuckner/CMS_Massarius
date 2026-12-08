@@ -1,0 +1,337 @@
+"""CMS Massarius v1: the web page on http://127.0.0.1:8780 (this PC only).
+
+    GET  /                          the page
+    GET  /api/info                  version, mailboxes, totals, types
+    GET  /api/checks                is everything a scan needs running
+    GET  /api/search?q=mobkoi       "Ask about ...": matching SSPs / clients and loose domains
+    GET  /api/parties               the list;  GET /api/parties/<id>?offset=0  one of them with its emails
+                                    (reports left out; &reports=1 gives its reports instead)
+    GET  /api/reports               likely reports, your reports and the ones you said are not
+    POST /api/reports               {"sender", "shape", "status": "report" | "not" | ""}
+    POST /api/parties               {"id", "name", "kind", "matches": [...]}  add or change
+    POST /api/parties/add-match     {"id": n, "match": "domain or address"}
+    POST /api/parties/delete        {"id": n}
+    GET  /api/domains?q=            domains not on the list yet, and the ignored ones
+    POST /api/domains/ignore        {"domain": "...", "ignore": true}
+    GET  /api/emails/<id>           one email with its text and saved files
+    GET  /open/<id>                 opens that email in Outlook
+    POST /api/scan                  {"mailboxes": [...], "days": n}  starts scan.py
+    GET  /api/scan?since=n          is a scan running, the log after byte n, the latest run
+    POST /api/scan/stop             {"force": false}  the Stop button
+    POST /api/log/clear             empties logs/scan.log (the previous contents are kept once as scan.log.bak)
+"""
+import json
+import mimetypes
+import os
+import subprocess
+import sys
+import threading
+import time
+from datetime import date, datetime
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.parse import parse_qs, urlparse
+
+import cms_db
+import diagnose
+
+WEB = cms_db.ROOT / "web"
+LOG = Path(os.environ.get("CMS_LOG") or cms_db.ROOT / "logs" / "scan.log")    # CMS_LOG: e.g. a test copy
+PAGE = 100
+NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+_scan = {"proc": None}
+_lock = threading.Lock()
+
+
+def as_json(value):
+    def default(v):
+        if isinstance(v, datetime):
+            return v.isoformat(sep=" ")
+        return v.isoformat() if isinstance(v, date) else str(v)
+    return json.dumps(value, default=default).encode("utf-8")
+
+
+def scan_running():
+    proc = _scan["proc"]
+    return proc is not None and proc.poll() is None
+
+
+def start_scan(extra_args):
+    with _lock:
+        if scan_running():
+            raise RuntimeError("a scan is already running")
+        LOG.parent.mkdir(parents=True, exist_ok=True)
+        _scan["proc"] = subprocess.Popen([sys.executable, str(cms_db.ROOT / "scan.py"), "--log", str(LOG),
+                                          "--source", "page"] + extra_args,
+                                         cwd=str(cms_db.ROOT), creationflags=NO_WINDOW)
+
+
+def stop_scan(conn, force=False):
+    """The Stop button: asks the running scan to end (it keeps what it has read). force=True ('Stop now') ends the
+    process this server started, for when it does not react."""
+    if not force:
+        asked, closed = cms_db.request_stop(conn)
+        if not asked and not closed and scan_running():
+            raise RuntimeError("the scan is only just starting: press Stop again in a moment")
+        return {"asked": asked, "closed": closed}
+    if scan_running():
+        _scan["proc"].kill()
+        _scan["proc"].wait(10)
+        with LOG.open("a", encoding="utf-8") as log:
+            log.write("  stopped by you (forced)\n")
+    for _ in range(20):                      # MySQL needs a moment to see that the process is gone
+        runs = cms_db.open_runs(conn)
+        if not any(r["alive"] for r in runs):
+            break
+        time.sleep(0.25)
+    for run in runs:
+        if not run["alive"]:
+            cms_db.close_run(conn, run["id"], "stopped by you (forced)")
+    if any(r["alive"] for r in runs):
+        raise RuntimeError("this scan was not started from this server, so it cannot be forced from here: it ends "
+                           "after the email it is on, or end it in Task Scheduler (CMS Massarius scan)")
+    return {"asked": 0, "closed": len(runs)}
+
+
+def log_tail(since=0, lines=400):
+    """(the last lines written after byte `since`, the log's size)."""
+    try:
+        data = LOG.read_bytes()
+    except OSError:
+        return [], 0
+    if since > len(data):            # the file was emptied or replaced
+        since = 0
+    return data[since:].decode("utf-8", errors="replace").splitlines()[-lines:], len(data)
+
+
+def start_checks(settings):
+    out = {}
+    try:
+        cms_db.connect(settings).close()
+        out["mysql"] = {"ok": True, "text": "MySQL80 is running"}
+    except Exception as err:
+        out["mysql"] = {"ok": False, "text": diagnose.explain(err)["summary"]}
+    tasks = subprocess.run(["tasklist", "/FI", "IMAGENAME eq OUTLOOK.EXE", "/NH"], capture_output=True, text=True,
+                           creationflags=NO_WINDOW).stdout
+    running = "OUTLOOK.EXE" in tasks.upper()       # only looked up, never started from here
+    out["outlook"] = {"ok": running, "text": "Outlook is open" if running else "Outlook is not open"}
+    elevated = diagnose.is_elevated()
+    out["server"] = {"ok": not elevated, "text": "the server runs in a normal cmd" if not elevated
+                     else "the server runs as administrator: scans cannot reach Outlook"}
+    return out
+
+
+class Handler(BaseHTTPRequestHandler):
+    server_version = "CMSMassarius"
+
+    def log_message(self, fmt, *args):          # keep the console quiet
+        pass
+
+    # ------------------------------------------------ helpers
+    def send(self, status, body, ctype="application/json; charset=utf-8"):
+        self.send_response(status)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(body)
+
+    def ok(self, value):
+        self.send(200, as_json(value))
+
+    def fail(self, status, message, fix=""):
+        self.send(status, as_json({"error": message, "fix": fix}))
+
+    def crash(self, err):
+        info = diagnose.explain(err)
+        self.fail(500, info["summary"], info["fix"])
+
+    def local(self):
+        """The page is for this PC: a request under another host name (a web page elsewhere trying) is refused."""
+        port = self.server.server_address[1]
+        return self.headers.get("Host") in (f"127.0.0.1:{port}", f"localhost:{port}")
+
+    def parts(self):
+        url = urlparse(self.path)
+        return [p for p in url.path.split("/") if p], {k: v[-1] for k, v in parse_qs(url.query).items()}
+
+    def static(self, name):
+        path = (WEB / name).resolve()
+        if path.parent != WEB.resolve() or not path.is_file():
+            return self.fail(404, "not found")
+        ctype = mimetypes.guess_type(path.name)[0] or "application/octet-stream"
+        if ctype.startswith("text/") or ctype.endswith("javascript"):
+            ctype += "; charset=utf-8"
+        self.send(200, path.read_bytes(), ctype)
+
+    def open_email(self, email_id):
+        conn = cms_db.connect()
+        try:
+            email = cms_db.get_email(conn, email_id)
+        finally:
+            conn.close()
+        if not email or not email.get("entry_id"):
+            return self.send(404, b"<p>This email has no Outlook id.</p>", "text/html; charset=utf-8")
+        import outlook_reader
+        try:
+            outlook_reader.open_in_outlook(email["entry_id"], email["store_id"])
+        except Exception as err:
+            message = f"<p>Outlook could not open it ({type(err).__name__}). It may have been moved or deleted; " \
+                      f"the next scan refreshes the link.</p>"
+            return self.send(410, message.encode("utf-8"), "text/html; charset=utf-8")
+        self.send(200, b"<p>Opened in Outlook. You can close this tab.</p>"
+                       b"<script>setTimeout(()=>window.close(),800)</script>", "text/html; charset=utf-8")
+
+    # ------------------------------------------------ GET
+    def do_GET(self):
+        parts, query = self.parts()
+        try:
+            if not self.local():
+                return self.fail(403, "only on this PC")
+            if not parts or parts == ["index.html"]:
+                return self.static("index.html")
+            if parts[0] == "web" and len(parts) == 2:
+                return self.static(parts[1])
+            if parts[0] == "open" and len(parts) == 2:
+                return self.open_email(int(parts[1]))
+            if parts[0] != "api":
+                return self.fail(404, "not found")
+            settings = cms_db.read_settings()
+            if parts[1:] == ["checks"]:
+                return self.ok(start_checks(settings))
+            if parts[1:] == ["scan"]:
+                return self.scan_state(settings, int(query.get("since", 0) or 0))
+            conn = cms_db.connect(settings)
+            try:
+                cms_db.ensure_tables(conn)
+                ours = settings["ourDomains"]
+                if parts[1:] == ["info"]:
+                    return self.ok(dict(cms_db.totals(conn), version=cms_db.version(), mailboxes=settings["mailboxes"],
+                                        days=settings["days"], kinds=cms_db.KINDS, elevated=diagnose.is_elevated(),
+                                        adminFix=diagnose.ADMIN_FIX, folder=str(cms_db.ROOT)))
+                if parts[1:] == ["search"]:
+                    return self.ok(cms_db.search(conn, query.get("q", ""), ours))
+                if parts[1:] == ["parties"]:
+                    return self.ok(cms_db.list_parties(conn))
+                if len(parts) == 3 and parts[1] == "parties":
+                    offset = max(0, int(query.get("offset", 0) or 0))
+                    party, emails = cms_db.party_emails(conn, int(parts[2]), PAGE, offset, query.get("reports") == "1")
+                    if not party:
+                        return self.fail(404, "that one is no longer on the list")
+                    return self.ok({"party": party, "emails": emails, "offset": offset, "page": PAGE})
+                if parts[1:] == ["reports"]:
+                    return self.ok(cms_db.report_groups(conn, ours))
+                if parts[1:] == ["domains"]:
+                    total, domains = cms_db.new_domains(conn, ours, query.get("q", ""))
+                    return self.ok({"total": total, "domains": domains, "ignored": cms_db.ignored_domains(conn)})
+                if len(parts) == 3 and parts[1] == "emails":
+                    email = cms_db.get_email(conn, int(parts[2]))
+                    return self.ok(email) if email else self.fail(404, "no such email")
+            finally:
+                conn.close()
+            return self.fail(404, "not found")
+        except ValueError as err:
+            return self.fail(400, str(err))
+        except Exception as err:
+            return self.crash(err)
+
+    def scan_state(self, settings, since):
+        lines, size = log_tail(since)
+        reply = {"running": scan_running(), "log": lines, "size": size, "last": None, "dbError": "",
+                 "alive": False, "stopping": False}
+        try:
+            conn = cms_db.connect(settings)
+            try:
+                cms_db.ensure_tables(conn)
+                live = [r for r in cms_db.open_runs(conn) if r["alive"]]        # also scheduled ones
+                reply["alive"] = bool(live)
+                reply["stopping"] = any(r["status"] == "stopping" for r in live)
+                reply["last"] = cms_db.last_run(conn)
+            finally:
+                conn.close()
+        except Exception as err:
+            reply["dbError"] = diagnose.explain(err)["summary"]
+        return self.ok(reply)
+
+    # ------------------------------------------------ POST
+    def do_POST(self):
+        parts, _ = self.parts()
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+            if length > 1_000_000:
+                return self.fail(413, "too much")
+            raw = self.rfile.read(length) if length else b""     # read first: refusing unread data cuts the reply off
+            # JSON only: another web site cannot send that here without the browser asking this server first
+            if not self.local() or not (self.headers.get("Content-Type") or "").startswith("application/json"):
+                return self.fail(403, "only from the page on this PC")
+            data = json.loads(raw or b"{}")
+            if parts[:1] != ["api"]:
+                return self.fail(404, "not found")
+            settings = cms_db.read_settings()
+            if parts[1:] == ["scan"]:
+                args = []
+                for name in data.get("mailboxes") or []:
+                    if name not in settings["mailboxes"]:
+                        return self.fail(400, f"{name!r} is not in settings.json mailboxes")
+                    args += ["--mailbox", name]
+                if not args:
+                    return self.fail(400, "pick at least one mailbox")
+                days = int(data.get("days") or settings["days"])
+                if not 1 <= days <= 365:
+                    return self.fail(400, "days must be 1 to 365")
+                start_scan(args + ["--days", str(days)])
+                return self.ok({"started": True})
+            if parts[1:] == ["log", "clear"]:
+                if scan_running():
+                    return self.fail(409, "a scan is writing to the log right now; clear it when it has finished")
+                with _lock:
+                    if LOG.exists():
+                        LOG.with_name(LOG.name + ".bak").write_bytes(LOG.read_bytes())
+                        LOG.write_bytes(b"")
+                return self.ok({"cleared": True})
+            conn = cms_db.connect(settings)
+            try:
+                cms_db.ensure_tables(conn)
+                ours = settings["ourDomains"]
+                if parts[1:] == ["scan", "stop"]:
+                    return self.ok(stop_scan(conn, bool(data.get("force"))))
+                if parts[1:] == ["parties"]:
+                    return self.ok({"id": cms_db.save_party(conn, data, ours)})
+                if parts[1:] == ["parties", "add-match"]:
+                    return self.ok({"id": cms_db.add_match(conn, data["id"], data["match"], ours)})
+                if parts[1:] == ["parties", "delete"]:
+                    cms_db.delete_party(conn, data["id"])
+                    return self.ok({"deleted": True})
+                if parts[1:] == ["reports"]:
+                    cms_db.set_report(conn, data["sender"], data["shape"], data.get("status"))
+                    return self.ok({"saved": True})
+                if parts[1:] == ["domains", "ignore"]:
+                    cms_db.set_ignored(conn, str(data["domain"]), bool(data.get("ignore", True)), ours)
+                    return self.ok({"saved": True})
+            finally:
+                conn.close()
+            return self.fail(404, "not found")
+        except RuntimeError as err:
+            return self.fail(409, str(err))
+        except (ValueError, KeyError) as err:
+            return self.fail(400, str(err))
+        except Exception as err:
+            return self.crash(err)
+
+
+def main():
+    settings = cms_db.read_settings()
+    port = int(os.environ.get("CMS_PORT") or settings["port"])     # CMS_PORT: a second copy, e.g. on test data
+    server = ThreadingHTTPServer(("127.0.0.1", port), Handler)
+    print(f"CMS Massarius {cms_db.version()} on http://127.0.0.1:{port}  (Ctrl+C to stop)")
+    if diagnose.is_elevated():
+        print("\nWARNING: this cmd runs as administrator, so scans started from the page cannot reach Outlook.\n"
+              + diagnose.ADMIN_FIX + "\n")
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        pass
+
+
+if __name__ == "__main__":
+    main()

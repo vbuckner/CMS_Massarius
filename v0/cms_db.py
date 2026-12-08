@@ -57,7 +57,7 @@ def version():
 def credentials_file(settings, key):
     """The file in credentialsPath (settings.json), else the repo's own credentials folder (git-ignored)."""
     path = Path(settings["credentialsPath"]) / settings[key]
-    local = ROOT / "credentials" / settings[key]
+    local = ROOT.parent / "credentials" / settings[key]      # shared by v0 and v1, at the top of the repo
     return local if not path.exists() and local.exists() else path
 
 

@@ -565,7 +565,7 @@ const STARTUP = [
     cmds: ["start outlook"] },
   { key: "server", title: "This page's server, in a NORMAL cmd",
     note: "Not 'Run as administrator' - from an administrator cmd the scans cannot reach Outlook:",
-    cmds: ["cd /d C:\\Dev\\GIT\\CMS_Massarius", "python server.py"] },
+    cmds: ["cd /d C:\\Dev\\GIT\\CMS_Massarius\\v0", "python server.py"] },
 ];
 
 function copyButton(text) {
