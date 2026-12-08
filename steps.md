@@ -16,13 +16,13 @@ restrictions
     (page: http://127.0.0.1:8780 - in a NORMAL cmd, not 'Run as administrator': from an admin cmd the scans cannot
     reach Outlook)
   - net start MySQL80
-  
+
   - the old version, only if you want it
     - cd /d C:\Dev\GIT\CMS_Massarius\v0
       python server.py
       (page: http://127.0.0.1:8770)
 
-version: v 1.0.1
+version: v 1.0.2
 
 - had a thought or two on the emails. 
   - if the attachments are being saved, yet the email is flagged as spam, these are ignored?
@@ -42,17 +42,20 @@ version: v 1.0.1
     - I would like a front end that I can request info about an ssp, or a client, and any information connected to that will show.
       - note: first part built - the emails. Tab 'Ask': type a name to see the emails from, to and copying them, with
         date, subject and Open. Tab 'SSPs & clients': each one has its email domains / addresses. Started with 12 taken
-        from the old ssp / client tag rules - please check them. No AI in v1 yet.
+        from the old ssp / client tag rules - please check them. Their to-dos show there too.
     - ✓ there are some emails that are data driven reporting. these can be analysed for info but are not to be linked unless specifically requested
       - note: new tab 'Reports' offers the subjects that keep coming from one sender (4 times or more) - you say which
         are reports. Those are kept apart from an SSP / client's emails, in a closed 'Reports' section. A monthly one
         can be marked from the email itself ('This is a report'). Analysing a report on request is not built yet.
-    - I want to have a list of todo things to update or check
-      - this will be mainly driven by the emails
+    - ✓ I want to have a list of todo things to update or check
+      - ✓ this will be mainly driven by the emails
       - monthly finance cycle of billing
-    - I have anything llm and qwen installed and running
-      - use for analysing the emails - I think you mentioned on the previous version its approx 5 secs per email
-      - analyse only the emails that look like requests
+        - note: tab 'To-do'. You can add your own lines, with 'every month' for the ones that come back (done = next
+          month's appears). The billing steps themselves are not filled in: add them, or give me the steps and days.
+    - ✓ I have anything llm and qwen installed and running
+      - ✓ use for analysing the emails - I think you mentioned on the previous version its approx 5 secs per email
+        - note: about 7 secs each in a try-out. About 38 emails of the last 7 days qualify, 316 of the last 60.
+      - ✓ analyse only the emails that look like requests
         - ✓ there are emails that have static type subjects of the reporting --> record that there is a report but do not analyse unless requested
     - example (desired outcome at the end - not needed initially)
       - I ask about mobkoi
@@ -71,3 +74,40 @@ version: v 1.0.1
           - summary of emails
             - ✓ emails that were sent from or to mobkoi direct - linked with a button to open, subject lines, date time
           - list of files/folders for the monthly billing process (just a title for a process to generate pdf invoices for the clients)
+
+  - ssps and clients button/page
+    - move it under the settings page as a new tab
+  
+  - reports
+    - your reports
+      - make it 500px max height
+      - collapsable
+      - default collapsed
+
+  - todo
+    - look for todos -> errors
+    - opening tab -> errors
+    - adding manual todo -> errors
+    - can you explain what you are doing here and what is missing, next steps ?
+    - to do in an email from bert, stefania or others via azure (email) or ticket or via zendesk (email)
+      - let me know what you would need credentials wise to connect to azure --> I can make a credentials json to be utilised by a structure/class (thereby you wont need to access directly).
+      - we (ie you) can use the anything llm to analyse the tickets
+    - ive scanned back 60 days via the crm ui 
+  
+  - change title to CRM Massarius
+    - to connect requests to/from ssps (demand sources) and publishers (clients)
+    - one place to find it all
+    - to connect the finance and billing boxes for 
+      - requests from clients
+      - invoices requested by us
+      - invoices requested by them
+      - invoices for other things (running costs, food, utilities etc)
+    - connect to bq via credentials for a summary of revenues coming in
+      - note some are slower than others at providing data
+      - note - data can change over time
+
+  - using my_sql
+    - cms_db (if it can be renamed to crm ok; if not > no problem)
+    - hold each client / ssp / others (companies)
+      - hold a summary of the current status
+      

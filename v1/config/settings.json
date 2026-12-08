@@ -8,5 +8,11 @@
   "scheduleTimes": ["09:00", "17:00"],
   "saveAttachments": true,
   "attachmentsPath": "C:\\Dev\\CMS_attachments",
-  "ourDomains": ["massarius.com"]
+  "ourDomains": ["massarius.com"],
+  "myNames": ["Vincent"],
+  "anythingllmCredentialsFile": "anythingllm.json",
+  "anythingllmWorkspace": "cms-tagger",
+  "llmBodyChars": 2000,
+  "todoDays": 7,
+  "todoAfterScan": true
 }

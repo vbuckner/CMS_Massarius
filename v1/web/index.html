@@ -26,6 +26,7 @@
 <!-- The tabs only show / hide these sections: nothing is reloaded, so unsaved edits stay when you switch. -->
 <nav class="tabs">
   <button data-tab="ask" class="active">Ask</button>
+  <button data-tab="todo">To-do <span id="todo-tab-n" class="tab-n" hidden title="Suggestions waiting for you"></span></button>
   <button data-tab="parties">SSPs &amp; clients</button>
   <button data-tab="reports">Reports</button>
   <button data-tab="scan">Scan</button>
@@ -41,6 +42,39 @@
     <p id="ask-hint" class="muted"></p>
     <div id="ask-found" class="found"></div>
     <div id="ask-result"></div>
+  </section>
+
+  <!-- To-do -->
+  <section id="tab-todo" class="tab" hidden>
+    <div class="todo-find">
+      <label>Emails of the last <input id="t-days" type="number" min="1" max="365" value="7"> days</label>
+      <button id="t-find" class="primary" type="button">Look for to-dos</button>
+      <button id="t-stop" type="button" hidden>Stop</button>
+      <span id="t-spinner" class="rainbow-spinner" hidden title="Asking AnythingLLM..."><span class="spin-ring"><i></i><i></i><i></i><i></i><i></i><i></i><i></i></span></span>
+      <span id="t-state" class="muted"></span>
+    </div>
+    <p class="muted">Only emails that look like a request are read by AnythingLLM, on this PC: no reports, newsletters or
+      automatic mail. After a scan this happens by itself for the new ones. What it finds is a suggestion: <b>Add</b> it
+      (change the words first if you like) or say <b>Not needed</b>.</p>
+
+    <h3>Suggested from emails <span id="t-suggested-n" class="count"></span></h3>
+    <div id="t-suggested" class="scroll"></div>
+
+    <h3>To do <span id="t-open-n" class="count"></span></h3>
+    <form id="t-new" class="todo-new">
+      <input id="t-text" type="text" maxlength="300" placeholder="Add your own..." autocomplete="off">
+      <label>by <input id="t-due" type="date"></label>
+      <label><input id="t-monthly" type="checkbox"> every month</label>
+      <button type="submit">Add</button>
+    </form>
+    <div id="t-open" class="scroll"></div>
+
+    <details class="ignored"><summary>Done <span id="t-done-n" class="count"></span></summary>
+      <div id="t-done" class="scroll"></div>
+    </details>
+    <details class="ignored"><summary>Not needed <span id="t-dismissed-n" class="count"></span></summary>
+      <div id="t-dismissed" class="scroll"></div>
+    </details>
   </section>
 
   <!-- The list -->
@@ -99,8 +133,9 @@
             <button id="s-run" class="primary">Scan now</button>
             <button id="s-stop" class="stop" type="button" hidden>Stop</button>
           </div>
-          <p class="muted">Reads the ticked mailboxes in Outlook (read only). No AI: emails are linked to your list by
-            their addresses. <b>Stop</b> ends the scan after the email it is on and keeps what has been read.</p>
+          <p class="muted">Reads the ticked mailboxes in Outlook (read only). Emails are linked to your list by their
+            addresses; the new ones that look like requests then get to-do suggestions from AnythingLLM on this PC.
+            <b>Stop</b> ends the scan after the email it is on and keeps what has been read.</p>
           <div id="c-list" class="checks"></div>
         </div>
       </div>

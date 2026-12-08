@@ -39,6 +39,10 @@ small steps unless told otherwise, and an entry in `changelog.md` for each.
 - Reports: `cms_db.subject_shape()` takes dates / numbers out of a subject ('' for replies and forwards); a report is
   a sender + shape the user marked. Left out of a party's emails, never analysed unless asked. If the shape rules
   change, empty `email_shapes` (it refills) and check that the user's `report_rules` still match.
+- To-dos (`todo.py`): rules pick request-like emails (`skip_reason`, `candidates`), AnythingLLM suggests one line
+  each (about 7 s; only a localhost AnythingLLM is accepted), the user accepts or dismisses. Runs at the end of a scan
+  (`todoAfterScan`) and from the page (a thread in `server.py`); one at a time by a MySQL named lock. `todos` is the
+  user's list (keep it if data is cleared); `todo_checks` = emails already asked about. Tests use a `FakeLLM`.
 - A match is a domain (subdomains included) or one full address; never your own or a public mail domain as a whole.
 - Windows task "CMS Massarius scan" (09:00, 17:00) runs `v1/scan.py`. A scheduled run is skipped while another runs.
 - A live run holds a MySQL named lock; long loops take `stop` and write `say()` lines (counts only).
@@ -55,7 +59,6 @@ small steps unless told otherwise, and an entry in `changelog.md` for each.
 
 ## Next, not built (ask before starting)
 1. Analyse a report when the user asks for it (AnythingLLM, or reading its saved attachment).
-2. To-do list from request emails (AnythingLLM suggests, the user accepts / dismisses; about 5 s an email) and the
-   monthly billing checklist (needs the user's steps and days).
+2. The monthly billing checklist's own steps (needs the user's steps and days; "every month" lines exist).
 3. BigQuery: key file on this PC, fixed queries (the AI never writes SQL or sees the key), results cached with the
    time checked, a cost cap. `google-cloud-bigquery` is installed.

@@ -9,13 +9,17 @@ Tables (database from config/settings.json, default cms_v1):
   ignored_domains   domains you do not want on the list; their attachments are not saved   (your list)
   email_shapes      each email's sender and subject with dates / numbers taken out: how reports are recognised
   report_rules      the sender + subject shape you said is a report, or is not                (your list)
+  todos             the to-do list: suggestions from emails and your own lines                (your list)
+  todo_checks       the emails AnythingLLM has already been asked about
   runs              every scan
 
 The MySQL login comes from the credentials file named in settings.json; it is never printed.
 """
+import calendar
 import json
 import os
 import re
+from datetime import date, datetime
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent                      # the v1 folder
@@ -27,6 +31,8 @@ DEFAULT_SETTINGS = {
     "port": 8780, "credentialsPath": r"C:\dev\credentials", "mysqlCredentialsFile": "mysql.json",
     "database": "cms_v1", "mailboxes": [], "days": 1, "scheduleTimes": ["09:00", "17:00"],
     "saveAttachments": True, "attachmentsPath": r"C:\Dev\CMS_attachments", "ourDomains": ["massarius.com"],
+    "myNames": [], "anythingllmCredentialsFile": "anythingllm.json", "anythingllmWorkspace": "cms-tagger",
+    "llmBodyChars": 2000, "todoDays": 7, "todoAfterScan": True,
 }
 
 KINDS = ["ssp", "publisher", "client", "agency", "supplier", "other"]
@@ -171,6 +177,23 @@ TABLES = {
   status     ENUM('report','not') NOT NULL,
   created_on DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP,
   PRIMARY KEY (sender, shape)""",
+    "todos": """
+  id          INT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+  email_id    BIGINT UNSIGNED NULL COMMENT 'the email it came from; empty = your own line',
+  text        VARCHAR(300) NOT NULL,
+  due         DATE         NULL,
+  status      ENUM('suggested','open','done','dismissed') NOT NULL,
+  monthly_day TINYINT      NULL COMMENT 'repeats every month on this day',
+  next_id     INT UNSIGNED NULL COMMENT 'the next month''s line, made when this one was done',
+  created_on  DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  done_on     DATETIME     NULL,
+  KEY ix_status (status),
+  CONSTRAINT fk_todos_email FOREIGN KEY (email_id) REFERENCES emails (id) ON DELETE SET NULL""",
+    "todo_checks": """
+  email_id   BIGINT UNSIGNED NOT NULL PRIMARY KEY,
+  checked_on DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  found      TINYINT  NOT NULL,
+  CONSTRAINT fk_checks_email FOREIGN KEY (email_id) REFERENCES emails (id) ON DELETE CASCADE""",
     "runs": """
   id          INT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
   started_at  DATETIME     NOT NULL,
@@ -609,6 +632,160 @@ def search(conn, text, our_domains):
     return {"parties": parties, "domains": new_domains(conn, our_domains, q, 10)[1]}
 
 
+# ---------------------------------------------------------------- to-do list
+
+TODO_STATUSES = ("suggested", "open", "done", "dismissed")
+SHOWN_FINISHED = 50                 # how many done / not needed lines the page gets
+
+
+def _date(value):
+    if value in (None, ""):
+        return None
+    try:
+        return value if isinstance(value, date) else datetime.strptime(str(value), "%Y-%m-%d").date()
+    except ValueError:
+        raise ValueError(f"'{value}' is not a date")
+
+
+def _line(value):
+    text = " ".join(str(value or "").split())[:300]
+    if not text:
+        raise ValueError("write what has to be done")
+    return text
+
+
+def next_month(due, day):
+    """The same day a month after `due`; the last day when that month is shorter."""
+    year, month = due.year + (due.month == 12), due.month % 12 + 1
+    return date(year, month, min(day, calendar.monthrange(year, month)[1]))
+
+
+def add_todo(conn, text, due=None, monthly=False):
+    """Your own line. monthly: comes back every month on the day of `due`."""
+    text, due = _line(text), _date(due)
+    if monthly and not due:
+        raise ValueError("give the first date, so it is known which day of the month it is")
+    cur = conn.cursor()
+    cur.execute("INSERT INTO todos (text, due, status, monthly_day) VALUES (%s, %s, 'open', %s)",
+                (text, due, due.day if monthly else None))
+    conn.commit()
+    return cur.lastrowid
+
+
+def change_todo(conn, todo_id, data):
+    """data may hold text, due and status. A monthly line that is done gets next month's line; undoing takes that
+    one away again (unless it was done too)."""
+    cur = conn.cursor()
+    cur.execute("SELECT id, text, due, status, monthly_day, next_id, done_on, email_id FROM todos WHERE id = %s",
+                (int(todo_id),))
+    found = _rows(cur)
+    if not found:
+        raise ValueError("that line is no longer on the list")
+    row = found[0]
+    new = dict(row)
+    if "text" in data:
+        new["text"] = _line(data["text"])
+    if "due" in data:
+        new["due"] = _date(data["due"])
+        if new["monthly_day"] and new["due"] != row["due"]:
+            new["monthly_day"] = new["due"].day if new["due"] else None
+    status = data.get("status")
+    if status:
+        if status not in TODO_STATUSES:
+            raise ValueError("unknown state")
+        new["status"] = status
+    if new["status"] == "done" and row["status"] != "done":
+        new["done_on"] = datetime.now().replace(microsecond=0)
+        if new["monthly_day"]:
+            cur.execute("INSERT INTO todos (email_id, text, due, status, monthly_day) VALUES (%s, %s, %s, 'open', %s)",
+                        (new["email_id"], new["text"], next_month(new["due"] or date.today(), new["monthly_day"]),
+                         new["monthly_day"]))
+            new["next_id"] = cur.lastrowid
+    elif row["status"] == "done" and new["status"] != "done":
+        new["done_on"] = None
+        if row["next_id"]:
+            cur.execute("DELETE FROM todos WHERE id = %s AND status = 'open'", (row["next_id"],))
+            new["next_id"] = None
+    cur.execute("UPDATE todos SET text = %s, due = %s, status = %s, monthly_day = %s, next_id = %s, done_on = %s "
+                "WHERE id = %s", (new["text"], new["due"], new["status"], new["monthly_day"], new["next_id"],
+                                  new["done_on"], row["id"]))
+    conn.commit()
+
+
+def delete_todo(conn, todo_id):
+    conn.cursor().execute("DELETE FROM todos WHERE id = %s", (int(todo_id),))
+    conn.commit()
+
+
+def save_check(conn, email_id, conversation_id, text, due=None):
+    """AnythingLLM has been asked about this email; text = its suggestion ('' = nothing to do). A newer suggestion
+    replaces the ones still waiting from earlier emails of the same conversation."""
+    cur = conn.cursor()
+    cur.execute("INSERT IGNORE INTO todo_checks (email_id, found) VALUES (%s, %s)", (email_id, 1 if text else 0))
+    if text and cur.rowcount:
+        if conversation_id:
+            cur.execute("DELETE FROM todos WHERE status = 'suggested' AND email_id IN "
+                        "(SELECT id FROM emails WHERE conversation_id = %s AND id <> %s)", (conversation_id, email_id))
+        cur.execute("INSERT INTO todos (email_id, text, due, status) VALUES (%s, %s, %s, 'suggested')",
+                    (email_id, _line(text), due))
+    conn.commit()
+
+
+def _parties_of(conn, email_ids):
+    """{email_id: [(party_id, name), ...]} - whose domains or addresses are on each of these emails."""
+    cur = conn.cursor()
+    cur.execute("SELECT m.match_text, p.id, p.name FROM party_matches m JOIN parties p ON p.id = m.party_id")
+    owner = {r[0]: (r[1], r[2]) for r in cur.fetchall()}
+    out = {}
+    if not owner or not email_ids:
+        return out
+    cur.execute(f"SELECT email_id, address, domain FROM email_addresses WHERE email_id IN "
+                f"({','.join(['%s'] * len(email_ids))})", email_ids)
+    for email_id, address, domain in cur.fetchall():
+        labels = domain.split(".")
+        for key in [address] + [".".join(labels[i:]) for i in range(len(labels) - 1)]:
+            if key in owner:
+                out.setdefault(email_id, set()).add(owner[key])
+    return {i: sorted(found, key=lambda p: p[1].lower()) for i, found in out.items()}
+
+
+def list_todos(conn, our_domains, party_id=None):
+    """{"suggested", "open", "done", "dismissed", "counts"}. Each line with the email it came from, the SSPs /
+    clients on that email, and "answered": when your company last wrote in that conversation after it."""
+    conn.commit()
+    cur = conn.cursor()
+    cur.execute("SELECT t.id, t.email_id, t.text, t.due, t.status, t.monthly_day, t.created_on, t.done_on, "
+                "e.received_at, e.from_name, e.from_email, e.subject, e.account, e.conversation_id, "
+                "e.entry_id IS NOT NULL AS can_open FROM todos t LEFT JOIN emails e ON e.id = t.email_id")
+    rows = _rows(cur)
+    parties = _parties_of(conn, sorted({r["email_id"] for r in rows if r["email_id"]}))
+    threads = sorted({r["conversation_id"] for r in rows if r["conversation_id"]})
+    ours = {}
+    if threads and our_domains:
+        cur.execute(f"SELECT conversation_id, MAX(received_at) FROM emails WHERE conversation_id IN "
+                    f"({','.join(['%s'] * len(threads))}) AND SUBSTRING_INDEX(from_email, '@', -1) IN "
+                    f"({','.join(['%s'] * len(our_domains))}) GROUP BY conversation_id", threads + list(our_domains))
+        ours = dict(cur.fetchall())
+    out = {status: [] for status in TODO_STATUSES}
+    for row in rows:
+        found = parties.get(row["email_id"], [])
+        if party_id is not None and int(party_id) not in [p[0] for p in found]:
+            continue
+        last = ours.get(row.pop("conversation_id"))
+        row["answered"] = last if last and row["received_at"] and last > row["received_at"] else None
+        row["parties"] = [p[1] for p in found]
+        row["can_open"] = bool(row["can_open"])
+        out[row["status"]].append(row)
+    out["suggested"].sort(key=lambda r: (r["received_at"] or datetime.min, r["id"]), reverse=True)
+    out["open"].sort(key=lambda r: (r["due"] or date.max, r["id"]))
+    out["done"].sort(key=lambda r: (r["done_on"] or datetime.min, r["id"]), reverse=True)
+    out["dismissed"].sort(key=lambda r: r["id"], reverse=True)
+    out["counts"] = {status: len(out[status]) for status in TODO_STATUSES}
+    for status in ("done", "dismissed"):
+        del out[status][SHOWN_FINISHED:]
+    return out
+
+
 # ---------------------------------------------------------------- runs
 
 RUN_LOCK = "CONCAT('cms_scan.', DATABASE(), '.', %s)"      # a MySQL named lock per run, per database
@@ -685,6 +862,7 @@ def totals(conn):
     cur = conn.cursor()
     cur.execute("SELECT (SELECT COUNT(*) FROM emails WHERE duplicate_of IS NULL), (SELECT COUNT(*) FROM parties), "
                 "(SELECT MAX(received_at) FROM emails), "
-                f"(SELECT COUNT(*) FROM emails e {REPORT_JOIN}WHERE e.duplicate_of IS NULL AND r.sender IS NOT NULL)")
-    emails, parties, latest, reports = cur.fetchone()
-    return {"emails": emails, "parties": parties, "latest": latest, "reports": reports}
+                f"(SELECT COUNT(*) FROM emails e {REPORT_JOIN}WHERE e.duplicate_of IS NULL AND r.sender IS NOT NULL), "
+                "(SELECT COUNT(*) FROM todos WHERE status = 'suggested')")
+    emails, parties, latest, reports, suggested = cur.fetchone()
+    return {"emails": emails, "parties": parties, "latest": latest, "reports": reports, "suggested": suggested}

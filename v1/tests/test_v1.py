@@ -7,6 +7,7 @@ import contextlib
 import io
 import json
 import sys
+import tempfile
 import threading
 import time
 import unittest
@@ -23,12 +24,14 @@ import copy_from_v0  # noqa: E402
 import outlook_reader  # noqa: E402
 import scan  # noqa: E402
 import server  # noqa: E402
+import todo  # noqa: E402
 
 TEST_DB = "cms_v1_test"
 SOURCE_DB = "cms_v1_source_test"
 OURS = ["massarius.com"]
 READ_SETTINGS = cms_db.read_settings
-SETTINGS = dict(READ_SETTINGS(), database=TEST_DB, saveAttachments=False, ourDomains=OURS)
+SETTINGS = dict(READ_SETTINGS(), database=TEST_DB, saveAttachments=False, ourDomains=OURS, todoAfterScan=False,
+                mailboxes=["vincent@massarius.com", "Test | Billing"])      # no real AnythingLLM in the tests
 
 
 def fake(n, account="vincent@massarius.com", from_email="someone@example.test", to="", cc="", subject="Made up",
@@ -44,7 +47,7 @@ def fake(n, account="vincent@massarius.com", from_email="someone@example.test", 
 def empty_tables(conn):
     cms_db.ensure_tables(conn)
     cur = conn.cursor()
-    for table in ("party_matches", "parties", "ignored_domains", "report_rules", "runs",
+    for table in ("party_matches", "parties", "ignored_domains", "report_rules", "runs", "todos",
                   "emails"):                                                          # emails takes its rows along
         cur.execute(f"DELETE FROM {table}")
     conn.commit()
@@ -210,6 +213,168 @@ class ReportTests(Base):
 
 # ---------------------------------------------------------------- scanning a made-up Outlook
 
+def mail(n, hours=1, body="Could you check this please?", thread="", **more):
+    """A made-up email received `hours` ago."""
+    row = fake(n, **dict({"from_email": "ana@mobkoi.test", "to": "Vera <vincent@massarius.com>",
+                          "subject": f"Question {chr(97 + n % 26)}{chr(97 + n // 26)}"}, **more))
+    row["body"], row["conversation_id"] = body, thread
+    row["received_at"] = row["sent_on"] = (datetime.now() - timedelta(hours=hours)).replace(microsecond=0)
+    return row
+
+
+class FakeLLM:
+    """Stands in for AnythingLLM: suggests "Check <subject>"; nothing for 'fyi' emails."""
+    def __init__(self, _settings=None, fail=False):
+        self.fail, self.asked = fail, []
+
+    def check(self):
+        pass
+
+    def ask(self, system, user):
+        self.asked.append(user)
+        if self.fail:
+            raise OSError("down")
+        subject = next(line for line in user.splitlines() if line.startswith("Subject: "))[9:]
+        line = "" if "fyi" in subject.lower() else "Check " + subject
+        return "<think>hm</think> " + json.dumps({"todo": line, "due": ""})
+
+
+class RequestTests(unittest.TestCase):
+    def reason(self, **more):
+        return todo.skip_reason(mail(1, **more), SETTINGS, {"adverts.test"})
+
+    def test_what_looks_like_a_request(self):
+        self.assertEqual(self.reason(), "")
+        self.assertEqual(self.reason(body="Kun je dit nakijken", subject="Cijfers"), "")
+        self.assertEqual(self.reason(body="Here are the numbers.", subject="Numbers"), "no request in it")
+        self.assertEqual(self.reason(body="Thanks!\n\nFrom: Vera\nSent: Monday\nCould you send it?", subject="Done"),
+                         "no request in it")                                            # only the quoted part asks
+        self.assertEqual(self.reason(body="See https://x.test/a?b=1\nThis email and any attachments are confidential, "
+                                          "please delete it if it is not for you.", subject="Link"), "no request in it")
+        self.assertEqual(self.reason(from_email="no-reply@mobkoi.test"), "automatic")
+        self.assertEqual(self.reason(body="Please register. Unsubscribe here"), "newsletter")
+        self.assertEqual(self.reason(from_email="cy@mail.adverts.test"), "ignored domain")
+        self.assertEqual(self.reason(subject="Accepted: call"), "meeting answer or automatic reply")
+        self.assertEqual(self.reason(from_email="vincent@massarius.com"), "your own")
+        self.assertEqual(self.reason(from_email="bo@massarius.com"), "")                 # a colleague asking you
+        self.assertEqual(self.reason(from_email="bo@massarius.com", to="Ana <ana@mobkoi.test>",
+                                     cc="Vera <vincent@massarius.com>"), "sent out by your company")
+
+    def test_reading_the_answer(self):
+        when = datetime(2026, 12, 8, 9, 0)
+        self.assertEqual(todo.read_answer('```json\n{"todo": " Pay  it ", "due": "2026-12-10"}\n```', when),
+                         ("Pay it", datetime(2026, 12, 10).date()))
+        self.assertEqual(todo.read_answer('{"todo": "None.", "due": ""}', when), ("", None))
+        self.assertEqual(todo.read_answer('{"todo": "Pay it", "due": "2019-01-01"}', when), ("Pay it", None))
+        for bad in ("I think you should pay.", '{"tags": []}', "{not json}"):
+            with self.assertRaises(ValueError, msg=bad):
+                todo.read_answer(bad, when)
+
+    def test_a_date_only_when_the_email_has_one(self):
+        class Dated(FakeLLM):
+            def ask(self, system, user):
+                self.asked.append(user)
+                return json.dumps({"todo": "Send it", "due": f"{datetime.now() + timedelta(days=3):%Y-%m-%d}"})
+
+        llm = Dated()
+        self.assertIsNone(todo.suggest(llm, mail(1, body="Please send it."), SETTINGS)[1])
+        self.assertIsNotNone(todo.suggest(llm, mail(1, body="Please send it by Friday."), SETTINGS)[1])
+        self.assertIn("The days after that:", llm.asked[0])
+
+    def test_only_an_anythingllm_on_this_pc(self):
+        with tempfile.TemporaryDirectory() as folder:
+            Path(folder, "llm.json").write_text('{"url": "http://example.test:3001", "apiKey": "made-up"}')
+            with self.assertRaisesRegex(RuntimeError, "not this PC"):
+                todo.LocalLLM(dict(SETTINGS, credentialsPath=folder, anythingllmCredentialsFile="llm.json"))
+
+
+class TodoTests(Base):
+    def find(self, llm=None, **more):
+        return todo.find_todos(self.conn, SETTINGS, 7, say=lambda _text: None, llm=llm or FakeLLM(), **more)
+
+    def todos(self, party=None):
+        return cms_db.list_todos(self.conn, OURS, party)
+
+    def test_which_emails_are_asked_about(self):
+        cms_db.save_emails(self.conn, [mail(1, hours=5, thread="T"), mail(2, hours=4, thread="T"),   # one per thread
+                                       mail(3, hours=300),                                          # too old
+                                       mail(4, body="Just numbers.", subject="Numbers")]
+                           + [mail(10 + i, from_email="stats@mobkoi.test", subject=f"Daily stats {i} please see")
+                              for i in range(4)]                                                    # a likely report
+                           + [mail(20, subject="Monthly sheet")])
+        asked = lambda: sorted(e["subject"] for e in todo.candidates(self.conn, SETTINGS, 7))
+        self.assertEqual(asked(), ["Monthly sheet", "Question ca"])
+        cms_db.set_report(self.conn, "ana@mobkoi.test", "monthly sheet", "report")
+        cms_db.set_report(self.conn, "stats@mobkoi.test", "daily stats # please see", "not")
+        self.assertEqual(len(asked()), 5)                      # the thread and the four that are not a report after all
+
+    def test_suggestions_and_not_asking_twice(self):
+        cms_db.save_emails(self.conn, [mail(1, hours=9, thread="T"), mail(2, hours=8, subject="FYI only")])
+        llm = FakeLLM()
+        done = self.find(llm)
+        self.assertEqual((done["total"], done["checked"], done["found"]), (2, 2, 1))
+        self.assertEqual([t["text"] for t in self.todos()["suggested"]], ["Check Question ba"])
+        self.assertEqual(self.find(llm)["total"], 0)
+        self.assertEqual(len(llm.asked), 2)
+        cms_db.save_emails(self.conn, [mail(3, hours=1, thread="T")])           # a newer one in the same thread
+        self.find()
+        self.assertEqual([t["text"] for t in self.todos()["suggested"]], ["Check Question da"])
+
+    def test_when_the_model_fails_the_emails_wait(self):
+        cms_db.save_emails(self.conn, [mail(n) for n in range(1, 6)])
+        done = self.find(FakeLLM(fail=True))
+        self.assertEqual((done["checked"], done["errors"]), (0, 3))
+        self.assertIn("kept failing", done["message"])
+        self.assertEqual(self.count("SELECT COUNT(*) FROM todo_checks"), 0)
+        self.assertEqual(self.find(stop=lambda: True)["checked"], 0)
+        self.assertEqual(self.find()["found"], 5)
+
+    def test_one_at_a_time(self):
+        other = cms_db.connect(SETTINGS)
+        cur = other.cursor()
+        cur.execute(f"SELECT GET_LOCK({todo.LOCK}, 0)")
+        with self.assertRaisesRegex(RuntimeError, "already"):
+            self.find()
+        other.close()
+
+    def test_who_it_is_about_and_whether_it_was_answered(self):
+        party = cms_db.save_party(self.conn, {"name": "Mobkoi", "kind": "ssp", "matches": ["mobkoi.test"]}, OURS)
+        other = cms_db.save_party(self.conn, {"name": "Other", "kind": "client", "matches": ["other.test"]}, OURS)
+        cms_db.save_emails(self.conn, [mail(1, hours=9, thread="T", from_email="ana@mail.mobkoi.test")])
+        self.find()
+        line = self.todos()["suggested"][0]
+        self.assertEqual((line["parties"], line["answered"]), (["Mobkoi"], None))
+        cms_db.save_emails(self.conn, [mail(2, hours=1, thread="T", from_email="vincent@massarius.com")])
+        self.assertIsNotNone(self.todos()["suggested"][0]["answered"])
+        self.assertEqual(self.todos(party)["counts"]["suggested"], 1)
+        self.assertEqual(self.todos(other)["counts"]["suggested"], 0)
+
+    def test_your_own_lines_and_every_month(self):
+        day = datetime(2026, 1, 31).date()
+        self.assertEqual(str(cms_db.next_month(day, 31)), "2026-02-28")
+        self.assertEqual(str(cms_db.next_month(datetime(2026, 12, 5).date(), 5)), "2027-01-05")
+        with self.assertRaises(ValueError):
+            cms_db.add_todo(self.conn, "  ")
+        with self.assertRaises(ValueError):
+            cms_db.add_todo(self.conn, "Invoices", monthly=True)
+        line = cms_db.add_todo(self.conn, "Make the invoices", "2026-01-31", monthly=True)
+        cms_db.change_todo(self.conn, line, {"status": "done"})
+        found = self.todos()
+        self.assertEqual((found["counts"]["done"], [str(t["due"]) for t in found["open"]]), (1, ["2026-02-28"]))
+        cms_db.change_todo(self.conn, found["open"][0]["id"], {"status": "done"})
+        self.assertEqual([str(t["due"]) for t in self.todos()["open"]], ["2026-03-31"])          # day 31 remembered
+        third = cms_db.add_todo(self.conn, "Send them", "2026-04-02", monthly=True)
+        cms_db.change_todo(self.conn, third, {"status": "done"})
+        before = self.todos()["counts"]["open"]
+        cms_db.change_todo(self.conn, third, {"status": "open"})                                  # undo
+        self.assertEqual(self.todos()["counts"]["open"], before)                    # next month's line is gone again
+        cms_db.change_todo(self.conn, third, {"text": "Send all", "due": ""})
+        line = next(t for t in self.todos()["open"] if t["id"] == third)
+        self.assertEqual((line["text"], line["due"], line["monthly_day"]), ("Send all", None, None))
+        cms_db.delete_todo(self.conn, third)
+        self.assertNotIn(third, [t["id"] for t in self.todos()["open"]])
+
+
 class Box:
     """A COM-style collection: .Count and .Item(1..n)."""
     def __init__(self, items):
@@ -261,12 +426,12 @@ def fake_outlook(account, count, after=lambda _n: None):
 
 
 class ScanTests(Base):
-    def scan(self, ns, account):
+    def scan(self, ns, account, settings=SETTINGS):
         real = (outlook_reader.outlook, cms_db.read_settings)
         out = io.StringIO()
         try:
             outlook_reader.outlook = lambda: ns
-            cms_db.read_settings = lambda: SETTINGS
+            cms_db.read_settings = lambda: settings
             with contextlib.redirect_stdout(out):
                 code = scan.main(["--days", "90", "--mailbox", account])
         finally:
@@ -296,6 +461,27 @@ class ScanTests(Base):
         self.assertIn("scan: stopped by you", out)
         self.assertEqual(self.count("SELECT COUNT(*) FROM emails"), 150)
         self.assertEqual(cms_db.open_runs(self.conn), [])
+
+    def test_to_dos_after_a_scan_never_break_it(self):
+        real = todo.LocalLLM
+        settings, ns = dict(SETTINGS, todoAfterScan=True), fake_outlook("Test | T", 2)
+        for item in ns.Stores.Item(1).GetDefaultFolder(6).Items.emails:
+            type(item).Body = "Could you check this please?"
+        try:
+            def gone(_settings):
+                raise RuntimeError("AnythingLLM could not be reached: start it, then try again")
+
+            todo.LocalLLM = gone
+            code, out, run = self.scan(ns, "Test | T", settings)
+            self.assertEqual((code, run["status"]), (0, "ok"))
+            self.assertIn("to-dos: not looked for - AnythingLLM could not be reached", out)
+            todo.LocalLLM = FakeLLM
+            _code, out, run = self.scan(ns, "Test | T", settings)
+            self.assertEqual(run["status"], "ok")
+            self.assertIn("2 suggestion(s)", out)
+            self.assertNotIn("Fake 1", out)                            # still no subjects in the log
+        finally:
+            todo.LocalLLM = real
 
     def test_a_missing_mailbox_is_an_error_in_the_run(self):
         code, out, run = self.scan(fake_outlook("Test | A", 1), "Test | Nowhere")
@@ -367,6 +553,29 @@ class ServerTests(Base):
         self.assertEqual(len(self.call(f"/api/parties/{party_id}?reports=1")[1]["emails"]), 4)
         self.assertEqual(self.call("/api/reports", dict(body, status="maybe"))[0], 400)
         self.assertEqual(self.call("/api/info")[1]["reports"], 4)
+
+    def test_to_dos_over_the_page(self):
+        cms_db.save_emails(self.conn, [mail(1)])
+        real, todo.LocalLLM = todo.LocalLLM, FakeLLM
+        try:
+            status, state = self.call("/api/todos/find?days=7")
+            self.assertEqual((status, state["running"], state["waiting"]), (200, False, 1))
+            self.assertEqual(self.call("/api/todos/find", {"days": 7})[0], 200)
+            server._finding["thread"].join(20)
+            _status, state = self.call("/api/todos/find?days=7")
+            self.assertEqual((state["found"], state["waiting"]), (1, 0))
+        finally:
+            todo.LocalLLM = real
+        line = self.call("/api/todos")[1]["suggested"][0]
+        self.assertEqual(self.call("/api/info")[1]["suggested"], 1)
+        self.assertEqual(self.call("/api/todos/change", {"id": line["id"], "status": "open", "text": "Mine"})[0], 200)
+        _status, added = self.call("/api/todos", {"text": "Own line", "due": "2026-12-31", "monthly": False})
+        self.assertEqual([t["text"] for t in self.call("/api/todos")[1]["open"]], ["Own line", "Mine"])
+        self.assertEqual(self.call("/api/todos/delete", {"id": added["id"]})[0], 200)
+        self.assertEqual(self.call("/api/todos", {"text": "x", "due": "soon"})[0], 400)
+        self.assertEqual(self.call("/api/todos/change", {"id": 0, "status": "done"})[0], 400)
+        self.assertEqual(self.call("/api/todos/find", {"days": 900})[0], 400)
+        self.assertEqual(self.call("/api/todos/stop", {})[1], {"asked": False})
 
     def test_only_this_pc_and_only_the_page(self):
         self.assertEqual(self.call("/api/info", headers={"Host": "evil.example:80"})[0], 403)

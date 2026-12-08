@@ -11,6 +11,12 @@
     POST /api/parties               {"id", "name", "kind", "matches": [...]}  add or change
     POST /api/parties/add-match     {"id": n, "match": "domain or address"}
     POST /api/parties/delete        {"id": n}
+    GET  /api/todos?party=<id>      the to-do list: suggested, open, done, not needed (party: only that one's)
+    POST /api/todos                 {"text", "due", "monthly"}  your own line
+    POST /api/todos/change          {"id", "status", "text", "due"}  any of the last three
+    POST /api/todos/delete          {"id": n}
+    GET  /api/todos/find?days=7     is AnythingLLM being asked, how far, and how many emails wait
+    POST /api/todos/find            {"days": n}  starts asking;  POST /api/todos/stop  ends it
     GET  /api/domains?q=            domains not on the list yet, and the ignored ones
     POST /api/domains/ignore        {"domain": "...", "ignore": true}
     GET  /api/emails/<id>           one email with its text and saved files
@@ -34,6 +40,7 @@ from urllib.parse import parse_qs, urlparse
 
 import cms_db
 import diagnose
+import todo
 
 WEB = cms_db.ROOT / "web"
 LOG = Path(os.environ.get("CMS_LOG") or cms_db.ROOT / "logs" / "scan.log")    # CMS_LOG: e.g. a test copy
@@ -41,6 +48,7 @@ PAGE = 100
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 _scan = {"proc": None}
 _lock = threading.Lock()
+_finding = {"thread": None, "stop": threading.Event(), "total": 0, "checked": 0, "found": 0, "message": ""}
 
 
 def as_json(value):
@@ -91,6 +99,45 @@ def stop_scan(conn, force=False):
         raise RuntimeError("this scan was not started from this server, so it cannot be forced from here: it ends "
                            "after the email it is on, or end it in Task Scheduler (CMS Massarius scan)")
     return {"asked": 0, "closed": len(runs)}
+
+
+def finding_running():
+    thread = _finding["thread"]
+    return thread is not None and thread.is_alive()
+
+
+def ask_for_todos(settings, days):
+    """The background work of "Look for to-dos"."""
+    try:
+        conn = cms_db.connect(settings)
+        try:
+            cms_db.ensure_tables(conn)
+            done = todo.find_todos(conn, settings, days, say=lambda _text: None, stop=_finding["stop"].is_set,
+                                   progress=lambda now: _finding.update(now))
+            _finding["message"] = done["message"]
+        finally:
+            conn.close()
+    except RuntimeError as err:
+        _finding["message"] = str(err)
+    except Exception as err:
+        _finding["message"] = diagnose.explain(err)["summary"]
+
+
+def start_finding(settings, days):
+    with _lock:
+        if finding_running():
+            raise RuntimeError("to-dos are already being looked for")
+        _finding["stop"].clear()
+        _finding.update(total=0, checked=0, found=0, message="")
+        _finding["thread"] = threading.Thread(target=ask_for_todos, args=(settings, days), daemon=True)
+        _finding["thread"].start()
+
+
+def days_from(value, settings):
+    days = int(value or settings["todoDays"])
+    if not 1 <= days <= 365:
+        raise ValueError("days must be 1 to 365")
+    return days
 
 
 def log_tail(since=0, lines=400):
@@ -208,7 +255,17 @@ class Handler(BaseHTTPRequestHandler):
                 if parts[1:] == ["info"]:
                     return self.ok(dict(cms_db.totals(conn), version=cms_db.version(), mailboxes=settings["mailboxes"],
                                         days=settings["days"], kinds=cms_db.KINDS, elevated=diagnose.is_elevated(),
-                                        adminFix=diagnose.ADMIN_FIX, folder=str(cms_db.ROOT)))
+                                        adminFix=diagnose.ADMIN_FIX, folder=str(cms_db.ROOT),
+                                        todoDays=settings["todoDays"]))
+                if parts[1:] == ["todos"]:
+                    party = int(query["party"]) if query.get("party") else None
+                    return self.ok(cms_db.list_todos(conn, ours, party))
+                if parts[1:] == ["todos", "find"]:
+                    state = {k: _finding[k] for k in ("total", "checked", "found", "message")}
+                    state["running"] = finding_running()
+                    state["waiting"] = None if state["running"] else \
+                        len(todo.candidates(conn, settings, days_from(query.get("days"), settings)))
+                    return self.ok(state)
                 if parts[1:] == ["search"]:
                     return self.ok(cms_db.search(conn, query.get("q", ""), ours))
                 if parts[1:] == ["parties"]:
@@ -281,6 +338,12 @@ class Handler(BaseHTTPRequestHandler):
                     return self.fail(400, "days must be 1 to 365")
                 start_scan(args + ["--days", str(days)])
                 return self.ok({"started": True})
+            if parts[1:] == ["todos", "find"]:
+                start_finding(settings, days_from(data.get("days"), settings))
+                return self.ok({"started": True})
+            if parts[1:] == ["todos", "stop"]:
+                _finding["stop"].set()
+                return self.ok({"asked": finding_running()})
             if parts[1:] == ["log", "clear"]:
                 if scan_running():
                     return self.fail(409, "a scan is writing to the log right now; clear it when it has finished")
@@ -305,6 +368,15 @@ class Handler(BaseHTTPRequestHandler):
                 if parts[1:] == ["reports"]:
                     cms_db.set_report(conn, data["sender"], data["shape"], data.get("status"))
                     return self.ok({"saved": True})
+                if parts[1:] == ["todos"]:
+                    return self.ok({"id": cms_db.add_todo(conn, data.get("text"), data.get("due"),
+                                                          bool(data.get("monthly")))})
+                if parts[1:] == ["todos", "change"]:
+                    cms_db.change_todo(conn, data["id"], data)
+                    return self.ok({"saved": True})
+                if parts[1:] == ["todos", "delete"]:
+                    cms_db.delete_todo(conn, data["id"])
+                    return self.ok({"deleted": True})
                 if parts[1:] == ["domains", "ignore"]:
                     cms_db.set_ignored(conn, str(data["domain"]), bool(data.get("ignore", True)), ours)
                     return self.ok({"saved": True})

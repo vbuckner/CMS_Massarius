@@ -6,8 +6,9 @@
     python scan.py --log logs/scan.log               # output to the log file (the scheduled task does this)
     python scan.py --source schedule                 # who started it: schedule, page or cli (default)
 
-No AI here: an email is linked to an SSP / client by the addresses on it. Emails are saved in batches while a
-mailbox is read; "Stop" on the page ends the run after the email it is on and keeps what it has.
+An email is linked to an SSP / client by the addresses on it, no AI. Emails are saved in batches while a mailbox is
+read; "Stop" on the page ends the run after the email it is on and keeps what it has. Afterwards the new emails that
+look like requests go to AnythingLLM on this PC for to-do suggestions (todo.py; settings "todoAfterScan").
 Only counts, mailbox and folder names are printed: no subjects, senders or bodies.
 """
 import argparse
@@ -20,6 +21,7 @@ import attachments
 import cms_db
 import diagnose
 import outlook_reader
+import todo
 
 STEP = {"now": "starting"}
 
@@ -71,6 +73,17 @@ def error_lines(err):
     info, lines = diagnose.log_block(err, f"while {STEP['now']}")
     print("\n".join(lines), flush=True)
     return info
+
+
+def suggest_todos(conn, settings, days, stop):
+    """After a scan. Never makes the scan fail: without AnythingLLM the emails simply wait."""
+    try:
+        step("asking AnythingLLM for to-dos")
+        todo.find_todos(conn, settings, min(days, settings["todoDays"]), say=say, stop=stop)
+    except RuntimeError as err:
+        say(f"to-dos: not looked for - {err}")
+    except Exception as err:
+        say(f"to-dos: not looked for - {diagnose.explain(err)['summary']}")
 
 
 def run(args, settings):
@@ -135,6 +148,8 @@ def run(args, settings):
         if conn is not None:
             step("marking emails seen in more than one mailbox (MySQL)")
             cms_db.mark_duplicates(conn)
+            if settings.get("todoAfterScan") and not stop(now=True):
+                suggest_todos(conn, settings, days, stop)
         stopped = stop(now=True)
     except Exception as err:
         info = error_lines(err)

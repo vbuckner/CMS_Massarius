@@ -2,6 +2,17 @@
 
 Newest first. One entry per version (the `version:` line in steps.md). Up to v 0.0.14: see `v0/changelog.md`.
 
+## v 1.0.2 (2026-12-08)
+- To-do tab. Emails that look like a request are read by AnythingLLM (local Qwen), which suggests one line to do;
+  you add it (editing the words if you like) or say it is not needed. Reports, newsletters, automatic mail and what
+  your company sends out are not read.
+- This happens after each scan for the new emails (at most the last 7 days), and on "Look for to-dos" for as many
+  days as you give, with Stop.
+- Each line shows the email, the SSP / client on it, and "replied" when your company wrote in the conversation later.
+- Your own lines, with a date and "every month". An SSP / client's page shows its to-dos.
+- New tables `todos` and `todo_checks`; new settings `myNames`, `anythingllm...`, `llmBodyChars`, `todoDays`,
+  `todoAfterScan`.
+
 ## v 1.0.1 (2026-12-08)
 - Reports tab: subjects that keep coming from one sender (dates and numbers ignored, 4 times or more) are offered as
   likely reports; you mark each as a report or not, and can undo. Nothing is analysed.

@@ -46,6 +46,7 @@ document.addEventListener("click", (e) => {
 function showTab(name) {
   document.querySelectorAll(".tabs button").forEach((x) => x.classList.toggle("active", x.dataset.tab === name));
   document.querySelectorAll(".tab").forEach((t) => { t.hidden = t.id !== "tab-" + name; });
+  if (name === "todo") { loadTodos(); pollFinding(); }
   if (name === "parties") { loadParties(); loadDomains(); }
   if (name === "reports") loadReportGroups();
   if (name === "scan") { pollScan(); loadChecks(); }
@@ -60,6 +61,9 @@ async function loadInfo() {
   $("#ask-hint").textContent = `${info.emails} emails held`
     + (info.reports ? ` (${info.reports} of them reports)` : "") + (info.latest ? `, the latest from ${short(info.latest)}` : "")
     + `. ${info.parties} on your list.`;
+  $("#todo-tab-n").textContent = String(info.suggested);
+  $("#todo-tab-n").hidden = !info.suggested;
+  if (!state.daysSet) { state.daysSet = true; $("#t-days").value = info.todoDays; }
   const warn = $("#s-warn");
   warn.hidden = !info.elevated;
   if (info.elevated) warn.textContent = "Scans from this page cannot reach Outlook: the server was started from an administrator cmd. " + info.adminFix;
@@ -191,6 +195,7 @@ function renderParty({ party, emails, offset, page }) {
         party.reports ? "Only reports are held with these addresses." : "No emails held with these addresses."),
       pagerFor(total, emails.length, offset, page, (to) => showParty(party.id, to))),
     reportsFold(party),
+    todoFold(party),
     later("ETL status and revenue (BigQuery)", false),
     later("Monthly billing files", true));
 }
@@ -201,7 +206,7 @@ async function togglePreview(row, id) {
     row.classList.remove("selected");
     return;
   }
-  const cell = el("td", { colspan: "6" }, "Loading...");
+  const cell = el("td", { colspan: String(row.cells.length) }, "Loading...");
   row.after(el("tr", { class: "preview" }, cell));
   row.classList.add("selected");
   try {
@@ -269,6 +274,157 @@ async function loadReportGroups() {
     "Nothing waiting for you."));
   $("#r-reports").replaceChildren(reportTable(data.reports, [["Not a report", "not"]], "None marked yet."));
   $("#r-dismissed").replaceChildren(reportTable(data.dismissed, [["Undo", ""]], "None."));
+}
+
+// ------------------------------------------------ to-do tab
+function today() { const d = new Date(); return new Date(d - d.getTimezoneOffset() * 60000).toISOString().slice(0, 10); }
+
+async function changeTodo(id, change) {
+  try { await api("/api/todos/change", { id, ...change }); } catch (err) { showError(err); }
+  loadTodos();
+  loadInfo();
+}
+
+function openLink(t) {
+  return t.can_open ? el("a", { class: "open", href: "/open/" + t.email_id, target: "_blank", rel: "noopener",
+    title: "Open the email in Outlook (Outlook marks it as read)" }, "Open") : null;
+}
+
+// the email a line came from: click to read it under the line
+function sourceCell(t) {
+  if (!t.email_id) return el("td", { class: "source muted" }, "your own");
+  const cell = el("td", { class: "source", title: "Show the email" },
+    el("div", {}, t.from_name || t.from_email || "", el("span", { class: "muted" }, " " + short(t.received_at))),
+    el("div", { class: "subject" }, t.subject || "(no subject)"),
+    t.parties.map((p) => el("span", { class: "dir in" }, p)),
+    t.answered ? el("span", { class: "dir out", title: "Your company wrote in this conversation after this email" },
+      "replied " + t.answered.slice(0, 10)) : null);
+  cell.addEventListener("click", () => togglePreview(cell.parentElement, t.email_id));
+  return cell;
+}
+
+// a line you can change: green = saved, orange = changed
+function todoRow(t) {
+  const suggested = t.status === "suggested";
+  const row = el("tr", { class: "saved", "data-id": t.id });
+  const text = el("textarea", { maxlength: "300", rows: "2" }, t.text);
+  const due = el("input", { type: "date", value: t.due || "" });
+  const late = !suggested && t.due && t.due < today();
+  const save = el("button", { type: "button", hidden: true }, "Save");
+  const cancel = el("button", { type: "button", hidden: true }, "Cancel");
+  const dirty = () => { row.className = "dirty"; save.hidden = suggested; cancel.hidden = false; };
+  text.addEventListener("input", dirty);
+  due.addEventListener("input", dirty);
+  save.addEventListener("click", async () => {
+    row.className = "saved";
+    changeTodo(t.id, { text: text.value, due: due.value });
+  });
+  cancel.addEventListener("click", () => row.replaceWith(todoRow(t)));
+  const act = (label, status, title) => el("button", { type: "button", title, onclick: () => {
+    row.className = "saved";
+    changeTodo(t.id, { text: text.value, due: due.value, status });
+  } }, label);
+  const remove = !suggested && !t.email_id ? el("button", { type: "button", onclick: async () => {
+    if (!confirm(`Remove "${t.text}" from the list?` + (t.monthly_day ? " It will not come back next month." : ""))) return;
+    row.className = "saved";
+    try { await api("/api/todos/delete", { id: t.id }); } catch (err) { showError(err); }
+    loadTodos();
+  } }, "Remove") : null;
+  row.append(sourceCell(t), el("td", { class: "what" }, text),
+    el("td", {}, due, late ? el("div", { class: "late" }, "overdue") : null,
+      t.monthly_day ? el("div", { class: "muted" }, `every month, day ${t.monthly_day}`) : null),
+    el("td", { class: "acts" }, openLink(t),
+      suggested ? [act("Add", "open", "Put it on the list"), act("Not needed", "dismissed")]
+        : [act("Done", "done"), t.email_id ? act("Not needed", "dismissed") : remove],
+      save, cancel));
+  return row;
+}
+
+// keep the lines you are changing when the list is read again
+function todoTable(box, todos, empty) {
+  const dirty = new Map([...box.querySelectorAll("tr.dirty")].map((r) => [r.dataset.id, r]));
+  box.replaceChildren(todos.length ? el("table", { class: "list tags-table emails-table todo-table" },
+    el("thead", {}, el("tr", {}, ["From", "To do", "By", ""].map((h) => el("th", {}, h)))),
+    el("tbody", {}, todos.map((t) => dirty.get(String(t.id)) || todoRow(t)))) : el("p", { class: "muted" }, empty));
+}
+
+function finishedTable(todos, label) {
+  if (!todos.length) return el("p", { class: "muted" }, "None.");
+  return el("table", { class: "list" }, el("tbody", {}, todos.map((t) => el("tr", {},
+    el("td", {}, t.text, el("div", { class: "also" }, t.email_id
+      ? `${t.from_name || t.from_email || ""}: ${t.subject || "(no subject)"}` : "your own")),
+    el("td", { class: "when" }, t.done_on ? "done " + short(t.done_on) : ""),
+    el("td", { class: "acts" }, openLink(t),
+      el("button", { type: "button", onclick: () => changeTodo(t.id, { status: "open" }) }, label))))));
+}
+
+async function loadTodos() {
+  const data = await api("/api/todos").catch((err) => { showError(err); return null; });
+  if (!data) return;
+  for (const key of ["suggested", "open", "done", "dismissed"]) $(`#t-${key}-n`).textContent = String(data.counts[key]);
+  todoTable($("#t-suggested"), data.suggested, "Nothing waiting for you.");
+  todoTable($("#t-open"), data.open, "Nothing on the list.");
+  $("#t-done").replaceChildren(finishedTable(data.done, "Not done"));
+  $("#t-dismissed").replaceChildren(finishedTable(data.dismissed, "Put on the list"));
+}
+
+$("#t-new").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  try {
+    await api("/api/todos", { text: $("#t-text").value, due: $("#t-due").value, monthly: $("#t-monthly").checked });
+    $("#t-new").reset();
+    loadTodos();
+  } catch (err) { showError(err); }
+});
+
+let findTimer = null;
+async function pollFinding() {
+  clearTimeout(findTimer);
+  const s = await api("/api/todos/find?days=" + (Number($("#t-days").value) || 7)).catch((err) => {
+    $("#t-state").textContent = err.message;
+    return null;
+  });
+  if (!s) return;
+  $("#t-find").disabled = s.running;
+  $("#t-stop").hidden = $("#t-spinner").hidden = !s.running;
+  if (s.running) {
+    $("#t-state").textContent = s.total ? `${s.checked} of ${s.total} asked, ${s.found} suggested` : "starting...";
+  } else {
+    const wait = s.waiting ? `${s.waiting} email(s) waiting to be asked about (about ${s.waiting * 7 < 90
+      ? s.waiting * 7 + " seconds" : Math.round(s.waiting * 7 / 60) + " minutes"})` : "no emails waiting";
+    $("#t-state").textContent = (s.message ? s.message + ". " : "") + wait + ".";
+  }
+  if (s.found !== state.found || (state.finding && !s.running)) { loadTodos(); loadInfo(); }
+  state.found = s.found;
+  state.finding = s.running;
+  if (s.running) findTimer = setTimeout(pollFinding, 2000);
+}
+$("#t-find").addEventListener("click", async () => {
+  try { await api("/api/todos/find", { days: Number($("#t-days").value) }); } catch (err) { showError(err); }
+  pollFinding();
+});
+$("#t-stop").addEventListener("click", async () => {
+  try { await api("/api/todos/stop", {}); $("#t-state").textContent = "stopping after this email..."; }
+  catch (err) { showError(err); }
+});
+$("#t-days").addEventListener("change", pollFinding);
+
+// on the Ask tab: the lines that came from this party's emails
+function todoFold(party) {
+  const box = el("div", {}, el("p", { class: "muted later" }, "Loading..."));
+  const n = el("span", { class: "n" }, "");
+  api("/api/todos?party=" + party.id).then((data) => {
+    const lines = [...data.open, ...data.suggested];
+    n.textContent = String(lines.length);
+    box.replaceChildren(lines.length ? el("table", { class: "list" }, el("tbody", {}, lines.map((t) => el("tr", {},
+      el("td", {}, el("span", { class: "dir " + (t.status === "open" ? "in" : "out") },
+        t.status === "open" ? "on the list" : "suggested")),
+      el("td", {}, t.text),
+      el("td", { class: "when" }, t.due ? "by " + t.due : ""),
+      el("td", {}, openLink(t)))))) : el("p", { class: "muted later" }, "Nothing to do from their emails."),
+    el("p", { class: "later" }, el("button", { type: "button", onclick: () => showTab("todo") }, "Go to To-do")));
+  }).catch((err) => box.replaceChildren(el("p", { class: "error" }, err.message)));
+  return el("details", { class: "grp", open: true }, el("summary", {}, "To-dos about them", n), box);
 }
 
 // ------------------------------------------------ add a domain to the list

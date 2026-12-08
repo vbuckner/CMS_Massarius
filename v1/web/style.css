@@ -339,4 +339,18 @@ a.open:hover { border-color: var(--accent); }
 .checks { display: flex; flex-wrap: wrap; gap: 14px; font-size: 12px; align-items: center; }
 .checks .status-dot { width: 12px; height: 12px; vertical-align: -1px; }
 
-#tab-reports h3 { margin: 18px 0 6px; }
+#tab-reports h3, #tab-todo h3 { margin: 18px 0 6px; }
+.tab-n { display: inline-block; min-width: 18px; margin-left: 4px; padding: 0 5px; border-radius: 9px; background: var(--panel); font-size: 12px; }
+.tab-n[hidden] { display: none; }
+.todo-find, .todo-new { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
+.todo-find input { width: 80px; }
+.todo-new { margin-bottom: 8px; }
+.todo-new input[type=text] { flex: 1 1 280px; max-width: 520px; }
+.tags-table.todo-table td.source { width: 30%; cursor: pointer; overflow-wrap: anywhere; }
+.todo-table .source .subject { font-size: 12px; color: var(--muted); }
+.todo-table .source .dir { margin: 2px 4px 0 0; }
+.todo-table td.what { width: 45%; }
+.todo-table td.what textarea { min-height: 44px; font-size: 14px; resize: vertical; }
+.tags-table.todo-table td:last-child > * + * { margin-left: 4px; }
+.tags-table.todo-table tr.preview > td { background: var(--panel); white-space: normal; }
+.late { color: var(--important); font-weight: 600; font-size: 12px; }
