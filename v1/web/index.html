@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>CMS Massarius</title>
+<title>CRM Massarius</title>
 <link rel="stylesheet" href="/web/style.css">
 <link rel="stylesheet" href="/web/dark.css">
 <script>
@@ -14,12 +14,11 @@
 </head>
 <body>
 <header>
-  <h1>CMS Massarius <span id="version" class="version"></span></h1>
+  <h1>CRM Massarius <span id="version" class="version"></span></h1>
   <button id="info-btn" class="info-icon" type="button" aria-expanded="false" aria-controls="info-pop" title="About">i</button>
   <div id="info-pop" class="info-pop" hidden>
-    <p>CMS Thoughts for Massarius, via email scanner.</p>
-    <p>Possibly a brain type interface.</p>
-    <p>Can run agents.</p>
+    <p>Connects requests to and from SSPs (demand sources) and publishers (clients), via an email scanner.</p>
+    <p>One place to find it all.</p>
   </div>
 </header>
 
@@ -27,7 +26,6 @@
 <nav class="tabs">
   <button data-tab="ask" class="active">Ask</button>
   <button data-tab="todo">To-do <span id="todo-tab-n" class="tab-n" hidden title="Suggestions waiting for you"></span></button>
-  <button data-tab="parties">SSPs &amp; clients</button>
   <button data-tab="reports">Reports</button>
   <button data-tab="scan">Scan</button>
   <button data-tab="settings" class="cog" title="Settings" aria-label="Settings">
@@ -36,6 +34,9 @@
 </nav>
 
 <main>
+  <div id="stale" class="warn" hidden>The server is running older code than this page, so parts of it will not work.
+    Stop the server (Ctrl+C in its window), start it again with <b>python server.py</b>, then reload this page.</div>
+
   <!-- Ask -->
   <section id="tab-ask" class="tab">
     <input id="q" class="ask-box" type="search" autocomplete="off" placeholder="Ask about an SSP, publisher or client...">
@@ -77,35 +78,6 @@
     </details>
   </section>
 
-  <!-- The list -->
-  <section id="tab-parties" class="tab" hidden>
-    <div class="tags-top">
-      <p class="muted">Who you ask about. An email belongs to one when an address on it (from, to or cc) is at one of its
-        domains, or is one of its addresses. One per line, e.g. <b>mobkoi.com</b> or <b>someone@gmail.com</b>.</p>
-      <button id="p-add" class="add-tag">Add one</button>
-    </div>
-    <table class="list tags-table parties-table">
-      <thead><tr><th>Name</th><th>Type</th><th>Domains / addresses</th><th>Notes</th><th>Emails</th><th></th></tr></thead>
-      <tbody id="p-rows"></tbody>
-    </table>
-    <p id="p-none" class="muted" hidden>Nothing on the list yet: add from the domains below.</p>
-
-    <div class="domains-head">
-      <h3>Domains not on the list yet <span id="d-total" class="count"></span></h3>
-      <input id="d-filter" type="search" placeholder="Filter domains">
-    </div>
-    <p class="muted">The busiest first. Give a name and <b>Add</b>: an existing name adds the domain to that one.
-      <b>Ignore</b> hides a domain, and later scans save no attachments from it.</p>
-    <datalist id="d-names"></datalist>
-    <table class="list domains-table">
-      <thead><tr><th>Domain</th><th>Emails</th><th>Sent by them</th><th>Latest</th><th>Add to the list as</th><th></th></tr></thead>
-      <tbody id="d-rows"></tbody>
-    </table>
-    <details class="ignored"><summary>Ignored domains <span id="d-ignored-n" class="count"></span></summary>
-      <div id="d-ignored"></div>
-    </details>
-  </section>
-
   <!-- Reports -->
   <section id="tab-reports" class="tab" hidden>
     <p class="muted">Emails that arrive again and again with the same subject (dates and numbers may differ) from one
@@ -114,8 +86,9 @@
       itself: open it on the Ask tab and press <b>This is a report</b>.</p>
     <h3>Looks like a report <span id="r-likely-n" class="count"></span></h3>
     <div id="r-likely" class="scroll"></div>
-    <h3>Your reports <span id="r-reports-n" class="count"></span></h3>
-    <div id="r-reports" class="scroll"></div>
+    <details class="grp fold"><summary>Your reports <span id="r-reports-n" class="count"></span></summary>
+      <div id="r-reports" class="tall"></div>
+    </details>
     <details class="ignored"><summary>Not reports <span id="r-dismissed-n" class="count"></span></summary>
       <div id="r-dismissed" class="scroll"></div>
     </details>
@@ -153,15 +126,53 @@
     </details>
   </section>
 
+  <!-- Settings (the cog) -->
   <section id="tab-settings" class="tab" hidden>
-    <div class="display-box">
-      <h3>Colours</h3>
-      <label><input type="radio" name="theme" value="light"> Light</label>
-      <label><input type="radio" name="theme" value="dark"> Dark</label>
-      <label><input type="radio" name="theme" value="auto"> Same as Windows</label>
+    <nav class="subtabs">
+      <button type="button" data-sub="parties" class="active">SSPs &amp; clients</button>
+      <button type="button" data-sub="display">Colours</button>
+    </nav>
+    <div id="sub-parties" class="sub">
+    <div class="tags-top">
+      <p class="muted">Who you ask about. An email belongs to one when an address on it (from, to or cc) is at one of its
+        domains, or is one of its addresses. One per line, e.g. <b>mobkoi.com</b> or <b>someone@gmail.com</b>.</p>
+      <button id="p-add" class="add-tag">Add one</button>
+    </div>
+    <table class="list tags-table parties-table">
+      <thead><tr><th>Name</th><th>Type</th><th>Domains / addresses</th><th>Notes</th><th>Emails</th><th></th></tr></thead>
+      <tbody id="p-rows"></tbody>
+    </table>
+    <p id="p-none" class="muted" hidden>Nothing on the list yet: add from the domains below.</p>
+
+    <div class="domains-head">
+      <h3>Domains not on the list yet <span id="d-total" class="count"></span></h3>
+      <input id="d-filter" type="search" placeholder="Filter domains">
+    </div>
+    <p class="muted">The busiest first. Give a name and <b>Add</b>: an existing name adds the domain to that one.
+      <b>Ignore</b> hides a domain, and later scans save no attachments from it.</p>
+    <datalist id="d-names"></datalist>
+    <table class="list domains-table">
+      <thead><tr><th>Domain</th><th>Emails</th><th>Sent by them</th><th>Latest</th><th>Add to the list as</th><th></th></tr></thead>
+      <tbody id="d-rows"></tbody>
+    </table>
+    <details class="ignored"><summary>Ignored domains <span id="d-ignored-n" class="count"></span></summary>
+      <div id="d-ignored"></div>
+    </details>
+    </div>
+    <div id="sub-display" class="sub" hidden>
+      <div class="display-box">
+        <h3>Colours</h3>
+        <label><input type="radio" name="theme" value="light"> Light</label>
+        <label><input type="radio" name="theme" value="dark"> Dark</label>
+        <label><input type="radio" name="theme" value="auto"> Same as Windows</label>
+      </div>
     </div>
   </section>
 </main>
+<div id="toast" class="toast" role="alert" hidden>
+  <button id="toast-x" type="button" title="Close" aria-label="Close">&times;</button>
+  <div id="toast-list"></div>
+</div>
 <script src="/web/app.js"></script>
 </body>
 </html>

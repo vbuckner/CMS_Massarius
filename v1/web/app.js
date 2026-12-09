@@ -1,8 +1,8 @@
-// CMS Massarius v1 page: plain JavaScript, talks to server.py on this PC only.
+// CRM Massarius v1 page: plain JavaScript, talks to server.py on this PC only.
 // Everything from an email is put on the page as text, never as HTML.
 "use strict";
 const $ = (sel) => document.querySelector(sel);
-const state = { info: null, party: null, parties: [], offset: 0, reportsOpen: false };
+const state = { info: null, party: null, parties: [], offset: 0, reportsOpen: false, sub: "parties" };
 
 function el(tag, attrs = {}, ...kids) {
   const node = document.createElement(tag);
@@ -17,8 +17,11 @@ function el(tag, attrs = {}, ...kids) {
 
 async function api(path, body) {
   const opts = body === undefined ? {} : { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) };
-  const res = await fetch(path, opts);
+  const res = await fetch(path, opts).catch(() => { throw new Error("The server is not answering: is it still running?"); });
   const data = await res.json().catch(() => ({}));
+  if (res.status === 404 && data.error === "not found") {
+    throw new Error("The server does not know this yet: it is running older code. Stop it and start it again.");
+  }
   if (!res.ok) throw new Error((data.error || res.statusText) + (data.fix ? "\n\nWhat to do: " + data.fix : ""));
   return data;
 }
@@ -28,7 +31,17 @@ const store = {
   set(key, value) { try { localStorage.setItem("cms1." + key, value); } catch { /* ignore */ } },
 };
 function short(dt) { return dt ? dt.slice(0, 16) : ""; }
-function showError(err) { alert(err.message || err); }
+// errors: a box bottom left; the same message is listed once, the x closes it
+function showError(err) {
+  const text = String((err && err.message) || err);
+  const list = $("#toast-list");
+  if (![...list.children].some((p) => p.textContent === text)) list.append(el("p", {}, text));
+  while (list.children.length > 4) list.firstChild.remove();
+  $("#toast").hidden = false;
+}
+$("#toast-x").addEventListener("click", () => { $("#toast").hidden = true; $("#toast-list").replaceChildren(); });
+window.addEventListener("unhandledrejection", (e) => showError(e.reason));
+function notLoaded(err) { showError(err); return el("p", { class: "muted later" }, "Could not be loaded."); }
 
 // ------------------------------------------------ header + tabs
 $("#info-btn").addEventListener("click", () => {
@@ -47,17 +60,30 @@ function showTab(name) {
   document.querySelectorAll(".tabs button").forEach((x) => x.classList.toggle("active", x.dataset.tab === name));
   document.querySelectorAll(".tab").forEach((t) => { t.hidden = t.id !== "tab-" + name; });
   if (name === "todo") { loadTodos(); pollFinding(); }
-  if (name === "parties") { loadParties(); loadDomains(); }
+  if (name === "settings") showSub(state.sub);
   if (name === "reports") loadReportGroups();
   if (name === "scan") { pollScan(); loadChecks(); }
   if (name === "ask") { ask(); if (state.party) showParty(state.party, state.offset); }
 }
-document.querySelectorAll(".tabs button").forEach((b) => b.addEventListener("click", () => showTab(b.dataset.tab)));
+document.querySelectorAll(".tabs button").forEach((b) => b.addEventListener("click", () => {
+  showTab(b.dataset.tab);
+  loadInfo().catch(showError);
+}));
+
+// the pages under the cog
+function showSub(name) {
+  state.sub = name;
+  document.querySelectorAll(".subtabs button").forEach((x) => x.classList.toggle("active", x.dataset.sub === name));
+  document.querySelectorAll(".sub").forEach((t) => { t.hidden = t.id !== "sub-" + name; });
+  if (name === "parties") { loadParties(); loadDomains(); }
+}
+document.querySelectorAll(".subtabs button").forEach((b) => b.addEventListener("click", () => showSub(b.dataset.sub)));
 
 async function loadInfo() {
   const info = await api("/api/info");
   state.info = info;
   $("#version").textContent = info.version;
+  $("#stale").hidden = info.stale === false;        // an old server does not send it at all
   $("#ask-hint").textContent = `${info.emails} emails held`
     + (info.reports ? ` (${info.reports} of them reports)` : "") + (info.latest ? `, the latest from ${short(info.latest)}` : "")
     + `. ${info.parties} on your list.`;
@@ -84,7 +110,7 @@ async function ask() {
     else found = { parties: await api("/api/parties"), domains: [] };
     if (mine === asked) renderFound(text, found);
   } catch (err) {
-    if (mine === asked) $("#ask-found").replaceChildren(el("p", { class: "error" }, err.message));
+    if (mine === asked) $("#ask-found").replaceChildren(notLoaded(err));
   }
 }
 $("#q").addEventListener("input", () => { clearTimeout(typing); typing = setTimeout(ask, 200); });
@@ -104,7 +130,7 @@ function renderFound(text, found) {
   }
   if (!parts.length) {
     parts.push(el("p", { class: "muted" }, text ? `Nothing found for "${text}" on your list or in the held emails' domains.`
-      : "Your list is empty: add SSPs and clients on the 'SSPs & clients' tab, or type a name here."));
+      : "Your list is empty: add SSPs and clients under the cog (SSPs & clients), or type a name here."));
   }
   $("#ask-found").replaceChildren(...parts);
   if (!text) return;
@@ -128,7 +154,7 @@ async function showParty(id, offset = 0) {
     renderParty(data);
   } catch (err) {
     state.party = null;
-    $("#ask-result").replaceChildren(el("p", { class: "error" }, err.message));
+    $("#ask-result").replaceChildren(notLoaded(err));
   }
 }
 
@@ -166,7 +192,7 @@ function reportsFold(party) {
       box.replaceChildren(data.emails.length ? emailTable(data.emails) : el("p", { class: "muted later" },
         "No reports. Which emails are reports is set on the Reports tab."),
       pagerFor(party.reports || 0, data.emails.length, offset, data.page, load) || "");
-    } catch (err) { box.replaceChildren(el("p", { class: "error" }, err.message)); }
+    } catch (err) { box.replaceChildren(notLoaded(err)); }
   };
   const fold = el("details", { class: "grp alt" },
     el("summary", {}, "Reports from and to them", el("span", { class: "n" }, String(party.reports || 0)),
@@ -187,7 +213,7 @@ function renderParty({ party, emails, offset, page }) {
   $("#ask-result").replaceChildren(
     el("div", { class: "party-head" }, el("h2", {}, party.name), el("span", { class: "count-chip" }, party.kind),
       el("span", { class: "muted" }, party.matches.join(", ") || "no domain or address yet"),
-      el("button", { type: "button", onclick: () => showTab("parties") }, "Edit")),
+      el("button", { type: "button", onclick: () => { state.sub = "parties"; showTab("settings"); } }, "Edit")),
     party.notes ? el("p", { class: "muted" }, party.notes) : "",
     el("details", { class: "grp", open: true },
       el("summary", {}, "Emails from and to them", el("span", { class: "n" }, String(total))),
@@ -219,7 +245,7 @@ async function togglePreview(row, id) {
         line("Attached", e.attachment_names)),
       e.files.length ? el("div", {}, "Saved files:", e.files.map((f) => el("div", { class: "saved-file" }, f.saved_path))) : "",
       el("div", { class: "body" }, e.body || ""));
-  } catch (err) { cell.replaceChildren(el("p", { class: "error" }, err.message)); }
+  } catch (err) { cell.replaceChildren(notLoaded(err)); }
 }
 
 // "This is a report" / "Not a report" above an email's text
@@ -381,7 +407,8 @@ let findTimer = null;
 async function pollFinding() {
   clearTimeout(findTimer);
   const s = await api("/api/todos/find?days=" + (Number($("#t-days").value) || 7)).catch((err) => {
-    $("#t-state").textContent = err.message;
+    $("#t-state").textContent = "";
+    showError(err);
     return null;
   });
   if (!s) return;
@@ -423,7 +450,7 @@ function todoFold(party) {
       el("td", { class: "when" }, t.due ? "by " + t.due : ""),
       el("td", {}, openLink(t)))))) : el("p", { class: "muted later" }, "Nothing to do from their emails."),
     el("p", { class: "later" }, el("button", { type: "button", onclick: () => showTab("todo") }, "Go to To-do")));
-  }).catch((err) => box.replaceChildren(el("p", { class: "error" }, err.message)));
+  }).catch((err) => box.replaceChildren(notLoaded(err)));
   return el("details", { class: "grp", open: true }, el("summary", {}, "To-dos about them", n), box);
 }
 
@@ -464,7 +491,7 @@ function domainAdder(d, done) {
   return el("div", { class: "adder" }, el("b", {}, d.domain), el("span", { class: "muted" }, `${d.emails} emails`), adderControls(d, done));
 }
 
-// ------------------------------------------------ the list (SSPs & clients tab)
+// ------------------------------------------------ the list (cog > SSPs & clients)
 function partyRow(p) {
   const row = el("tr", { class: p.id ? "saved" : "dirty", "data-id": p.id || "" });
   const name = el("input", { type: "text", value: p.name || "" });

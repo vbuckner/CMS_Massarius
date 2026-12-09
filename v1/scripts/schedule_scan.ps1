@@ -18,6 +18,6 @@ $principal = New-ScheduledTaskPrincipal -UserId "$env:USERDOMAIN\$env:USERNAME" 
 $settingsSet = New-ScheduledTaskSettingsSet -StartWhenAvailable -ExecutionTimeLimit (New-TimeSpan -Minutes 30) -MultipleInstances IgnoreNew
 
 Register-ScheduledTask -TaskName $TaskName -Action $action -Trigger $triggers -Principal $principal -Settings $settingsSet `
-    -Description "Scans the mailboxes in config\settings.json into cms_v1 (CMS_Massarius\v1\scan.py)" -Force | Out-Null
+    -Description "Scans the mailboxes in config\settings.json into its database (CMS_Massarius\v1\scan.py)" -Force | Out-Null
 
 Get-ScheduledTask -TaskName $TaskName | Get-ScheduledTaskInfo | Select-Object TaskName, NextRunTime

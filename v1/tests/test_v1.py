@@ -260,11 +260,27 @@ class RequestTests(unittest.TestCase):
         self.assertEqual(self.reason(from_email="bo@massarius.com", to="Ana <ana@mobkoi.test>",
                                      cc="Vera <vincent@massarius.com>"), "sent out by your company")
 
+    def test_ticket_systems_and_named_colleagues(self):
+        footer = "Work item 12 was assigned to you. Unsubscribe or manage your preferences."
+        self.assertEqual(self.reason(from_email="azuredevops@microsoft.com", body=footer, subject="Bug 12"), "")
+        self.assertEqual(self.reason(from_email="noreply@acme.zendesk.com", body=footer, subject="Ticket"), "")
+        self.assertEqual(self.reason(from_email="no-reply@microsoft.com", body=footer), "automatic")
+        settings = dict(SETTINGS, alwaysAsk=["Robin"])
+        short = mail(1, from_email="rdv@massarius.com", body="Numbers attached.", subject="Numbers")
+        short["from_name"] = "Robin de Vries"
+        self.assertEqual(todo.skip_reason(short, settings), "")
+        self.assertEqual(todo.skip_reason(dict(short, from_name="Other"), settings), "no request in it")
+        self.assertEqual(todo.skip_reason(dict(short, to_recipients="Ana <ana@mobkoi.test>"), settings),
+                         "sent out by your company")
+
     def test_reading_the_answer(self):
         when = datetime(2026, 12, 8, 9, 0)
         self.assertEqual(todo.read_answer('```json\n{"todo": " Pay  it ", "due": "2026-12-10"}\n```', when),
                          ("Pay it", datetime(2026, 12, 10).date()))
         self.assertEqual(todo.read_answer('{"todo": "None.", "due": ""}', when), ("", None))
+        self.assertEqual(todo.read_answer('{"needed": false, "todo": "Check the notice"}', when), ("", None))
+        self.assertEqual(todo.read_answer('{"needed": "No"}', when), ("", None))
+        self.assertEqual(todo.read_answer('{"needed": true, "todo": "Pay it"}', when), ("Pay it", None))
         self.assertEqual(todo.read_answer('{"todo": "Pay it", "due": "2019-01-01"}', when), ("Pay it", None))
         for bad in ("I think you should pay.", '{"tags": []}', "{not json}"):
             with self.assertRaises(ValueError, msg=bad):
@@ -307,6 +323,19 @@ class TodoTests(Base):
         cms_db.set_report(self.conn, "ana@mobkoi.test", "monthly sheet", "report")
         cms_db.set_report(self.conn, "stats@mobkoi.test", "daily stats # please see", "not")
         self.assertEqual(len(asked()), 5)                      # the thread and the four that are not a report after all
+
+    def test_ticket_emails_are_not_reports(self):
+        cms_db.save_emails(self.conn, [mail(10 + i, from_email="azuredevops@microsoft.com", thread=f"W{i}",
+                                            subject=f"Bug {i} was assigned to you") for i in range(5)])
+        tickets = SETTINGS["ticketSenders"]
+        self.assertEqual(cms_db.report_groups(self.conn, OURS, tickets)["likely"], [])
+        self.assertEqual(len(cms_db.report_groups(self.conn, OURS)["likely"]), 1)
+        self.assertEqual(len(todo.candidates(self.conn, SETTINGS, 7)), 5)
+        llm = FakeLLM()
+        systems = []
+        llm.ask = lambda system, user: systems.append(system) or '{"todo": "Fix it", "due": ""}'
+        self.find(llm)
+        self.assertTrue(all("ticket system" in s for s in systems))
 
     def test_suggestions_and_not_asking_twice(self):
         cms_db.save_emails(self.conn, [mail(1, hours=9, thread="T"), mail(2, hours=8, subject="FYI only")])
@@ -554,6 +583,14 @@ class ServerTests(Base):
         self.assertEqual(self.call("/api/reports", dict(body, status="maybe"))[0], 400)
         self.assertEqual(self.call("/api/info")[1]["reports"], 4)
 
+    def test_the_page_is_told_when_the_code_changed(self):
+        self.assertIs(self.call("/api/info")[1]["stale"], False)
+        real, server.STARTED = server.STARTED, 0
+        try:
+            self.assertIs(self.call("/api/info")[1]["stale"], True)
+        finally:
+            server.STARTED = real
+
     def test_to_dos_over_the_page(self):
         cms_db.save_emails(self.conn, [mail(1)])
         real, todo.LocalLLM = todo.LocalLLM, FakeLLM
@@ -587,7 +624,7 @@ class ServerTests(Base):
         caught.exception.close()
         self.assertEqual(self.call("/web/../cms_db.py")[0], 404)
         self.assertEqual(self.call("/web/..%2Fcms_db.py")[0], 404)
-        self.assertIn(b"CMS Massarius", self.call("/")[1])
+        self.assertIn(b"CRM Massarius", self.call("/")[1])
         self.assertEqual(self.call("/api/scan", {"mailboxes": ["not one of them"]})[0], 400)
         self.assertEqual(self.call("/api/scan", {"mailboxes": []})[0], 400)
 

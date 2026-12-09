@@ -2,6 +2,17 @@
 
 Newest first. One entry per version (the `version:` line in steps.md). Up to v 0.0.14: see `v0/changelog.md`.
 
+## v 1.0.3 (2026-12-08)
+- Title is now CRM Massarius. The database cms_v1 was renamed to crm_db (same rows).
+- Errors show in a box bottom left (soft yellow, red text, x to close) instead of browser pop-ups.
+- The page says at the top when the server is running older code than the page (the cause of the To-do errors).
+- SSPs & clients moved under the cog, next to Colours.
+- Reports: "Your reports" folds away (closed to start) and is at most 500px high.
+- To-dos: emails of Azure DevOps and Zendesk are always read and never offered as reports (setting
+  `ticketSenders`); so are the colleagues in `alwaysAsk` when they write to the company.
+- Stricter question to the model: it first says whether anything is needed. Before, it suggested something for
+  nearly every email (39 of 39 in the first real run; with the new question 24 of those 39).
+
 ## v 1.0.2 (2026-12-08)
 - To-do tab. Emails that look like a request are read by AnythingLLM (local Qwen), which suggests one line to do;
   you add it (editing the words if you like) or say it is not needed. Reports, newsletters, automatic mail and what

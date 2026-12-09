@@ -2,7 +2,8 @@
 
 1. Rules pick the emails worth asking about: someone writes to your company with a question or a request. Reports
    (marked, or the same subject again and again), newsletters, automatic mail, meeting answers and what your company
-   sends out are left alone.
+   sends out are left alone. Ticket system emails (settings "ticketSenders": Azure DevOps, Zendesk) are always
+   asked about, and so are the colleagues named in "alwaysAsk" when they write to your company.
 2. AnythingLLM gets one of those at a time and answers with one line to do, or nothing (about 7 seconds each).
 3. The line is only a suggestion: you add it to the list or say it is not needed, on the To-do tab.
 
@@ -68,6 +69,14 @@ def own_words(new):
     return new[:found.start()].strip() if found else new
 
 
+def always_asked(sender, name, settings):
+    """A colleague named in settings "alwaysAsk", by first name or the start of the address."""
+    local, _, domain = sender.rpartition("@")
+    names = {n.strip().lower() for n in settings.get("alwaysAsk") or []}
+    first = (name or "").strip().lower().split(" ")[0]
+    return domain in settings["ourDomains"] and bool(names & {first, local.split(".")[0]})
+
+
 def skip_reason(email, settings, ignored=()):
     """Why this email is not asked about, or "" when it looks like a request."""
     ours = settings["ourDomains"]
@@ -80,12 +89,15 @@ def skip_reason(email, settings, ignored=()):
         to = [a.lower().rsplit("@", 1)[-1] for a in cms_db.IN_BRACKETS.findall(email.get("to_recipients") or "")]
         if not any(d in ours for d in to):
             return "sent out by your company"
-    if AUTOMATED.search(local):
+    ticket = cms_db.is_ticket(sender, settings.get("ticketSenders") or [])
+    if AUTOMATED.search(local) and not ticket:
         return "automatic"
     if any(domain == d or domain.endswith("." + d) for d in ignored):
         return "ignored domain"
     if ANSWERS.match(email.get("subject") or ""):
         return "meeting answer or automatic reply"
+    if ticket or always_asked(sender, email.get("from_name"), settings):
+        return ""                       # their footers and short wording would otherwise hide them
     new, _earlier = split_body(email.get("body"))
     if domain not in ours and NEWSLETTER.search(new):
         return "newsletter"
@@ -119,7 +131,8 @@ def candidates(conn, settings, days):
         thread = email["conversation_id"]
         if thread and (thread in taken or (thread in asked and asked[thread] >= email["received_at"])):
             continue
-        if email["status"] == "report" or (not email["status"] and (email["sender"], email["shape"]) in repeating):
+        if email["status"] == "report" or (not email["status"] and (email["sender"], email["shape"]) in repeating
+                                           and not cms_db.is_ticket(email["sender"], settings.get("ticketSenders") or [])):
             continue
         if skip_reason(email, settings, ignored):
             continue
@@ -197,8 +210,10 @@ def read_answer(answer, received):
     answer = re.sub(r"<think>.*?</think>", "", str(answer or ""), flags=re.S)
     match = re.search(r"\{.*\}", answer, flags=re.S)
     reply = json.loads(match.group(0)) if match else None
-    if not isinstance(reply, dict) or "todo" not in reply:
+    if not isinstance(reply, dict) or not ("todo" in reply or "needed" in reply):
         raise ValueError("no answer in the reply")
+    if str(reply.get("needed")).strip().lower() in ("false", "no", "0"):
+        return "", None
     text = " ".join(str(reply.get("todo") or "").split())[:300]
     if text.lower().strip(" .") in ("", "none", "n/a", "no", "-", "nothing", "no action", "no action needed"):
         return "", None
@@ -223,7 +238,11 @@ def suggest(llm, email, settings):
         f"To: {(email.get('to_recipients') or '')[:300]}\nSubject: {email.get('subject') or ''}\n\n{new}")
     if len(new) < 300 and earlier:                  # "can you do this?" says little without what it answers
         text += "\n\nEarlier in the thread, for context only:\n" + earlier[:limit - len(new)]
-    line, due = read_answer(llm.ask(SYSTEM.format(names=f" (the reader is {names})" if names else ""), text), when)
+    system = SYSTEM.format(names=f" (the reader is {names})" if names else "")
+    if cms_db.is_ticket(email.get("from_email"), settings.get("ticketSenders") or []):
+        system = ("This email comes from a ticket system (Azure DevOps or Zendesk): say what Massarius has to do on the "
+                  "ticket, naming the ticket number; empty when the ticket is only closed or solved. ") + system
+    line, due = read_answer(llm.ask(system, text), when)
     asks = f"{email.get('subject') or ''}\n{own_words(split_body(email.get('body'))[0])}"
     return line, due if DATE_WORDS.search(asks) else None
 

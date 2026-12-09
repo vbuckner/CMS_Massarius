@@ -2,7 +2,7 @@
   "port": 8780,
   "credentialsPath": "C:\\dev\\credentials",
   "mysqlCredentialsFile": "mysql.json",
-  "database": "cms_v1",
+  "database": "crm_db",
   "mailboxes": ["vincent@massarius.com", "Massarius | Billing", "Massarius | Finance"],
   "days": 1,
   "scheduleTimes": ["09:00", "17:00"],
@@ -14,5 +14,7 @@
   "anythingllmWorkspace": "cms-tagger",
   "llmBodyChars": 2000,
   "todoDays": 7,
-  "todoAfterScan": true
+  "todoAfterScan": true,
+  "ticketSenders": ["azuredevops@microsoft.com", "zendesk.com"],
+  "alwaysAsk": ["bert", "stefania"]
 }

@@ -15,6 +15,7 @@
   --stripe-a: #ffffff; --stripe-b: #f3f4f6;          /* email list: two light greys, alternating rows */
   --grp-a: #f7f5fc; --grp-b: #f3f8f6;                /* summary groups: alternating slight tints */
   --code-bg: #f1f3f6;
+  --toast-bg: #fff6bf; --toast-text: #b3261e; --toast-edge: #e0c860;   /* errors: the same in dark mode */
   color-scheme: light;
 }
 * { box-sizing: border-box; }
@@ -354,3 +355,20 @@ a.open:hover { border-color: var(--accent); }
 .tags-table.todo-table td:last-child > * + * { margin-left: 4px; }
 .tags-table.todo-table tr.preview > td { background: var(--panel); white-space: normal; }
 .late { color: var(--important); font-weight: 600; font-size: 12px; }
+
+/* errors: bottom left, soft yellow with red text, a small x in the corner */
+.toast { position: fixed; left: 16px; bottom: 16px; z-index: 30; width: min(420px, calc(100vw - 32px)); max-height: 40vh;
+  overflow: auto; padding: 10px 30px 10px 14px; background: var(--toast-bg); color: var(--toast-text);
+  border: 1px solid var(--toast-edge); border-radius: 8px; box-shadow: 0 6px 20px rgba(0,0,0,.25); }
+.toast[hidden] { display: none; }
+.toast p { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.toast p + p { margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--toast-edge); }
+.toast button { position: absolute; top: 4px; right: 6px; padding: 0 6px; border: 0; background: none;
+  color: var(--toast-text); font-size: 18px; line-height: 1.2; }
+
+.sub[hidden] { display: none; }
+#tab-reports .fold { margin-top: 18px; }
+#tab-reports .fold > summary { font-size: 15px; }
+.tall { max-height: 500px; overflow: auto; }
+.tall th { position: sticky; top: 0; z-index: 1; }
+.fold p { padding: 0 10px; }

@@ -1,12 +1,13 @@
-# CMS Massarius: notes for Claude
+# CRM Massarius: notes for Claude
 
-CMS thoughts for Massarius: an email scanner into a local MySQL database and a simple page to ask about an SSP,
+CRM for Massarius (repo folder still CMS_Massarius): an email scanner into a local MySQL database and a simple page to ask about an SSP,
 publisher or client; later reports, a to-do list and BigQuery figures. The user's spec is `steps.md` (top of the
 repo); finished items get a tick after the `-` (`- ✓ text`). Version = its `version:` line (the page reads it);
 small steps unless told otherwise, and an entry in `changelog.md` for each.
 
 ## Layout
-- `v1/` the current version (started 2026-12-08): page http://127.0.0.1:8780, database `cms_v1`.
+- `v1/` the current version (started 2026-12-08): page http://127.0.0.1:8780, database `crm_db`
+  (was `cms_v1` until v 1.0.3).
 - `v0/` the old version (up to v 0.0.14), kept runnable: port 8770, database `cms_db`, its own `steps.md`,
   `CLAUDE.md` and `changelog.md`. Only change it if the user asks.
 - `credentials/` git-ignored, shared by both.
@@ -39,6 +40,8 @@ small steps unless told otherwise, and an entry in `changelog.md` for each.
 - Reports: `cms_db.subject_shape()` takes dates / numbers out of a subject ('' for replies and forwards); a report is
   a sender + shape the user marked. Left out of a party's emails, never analysed unless asked. If the shape rules
   change, empty `email_shapes` (it refills) and check that the user's `report_rules` still match.
+- Ticket senders (`ticketSenders`) are always asked about and never likely reports; `alwaysAsk` = colleagues.
+- The server reports `stale` when a `v1/*.py` changed after its start: tell the user to restart.
 - To-dos (`todo.py`): rules pick request-like emails (`skip_reason`, `candidates`), AnythingLLM suggests one line
   each (about 7 s; only a localhost AnythingLLM is accepted), the user accepts or dismisses. Runs at the end of a scan
   (`todoAfterScan`) and from the page (a thread in `server.py`); one at a time by a MySQL named lock. `todos` is the
@@ -50,8 +53,9 @@ small steps unless told otherwise, and an entry in `changelog.md` for each.
 - The server reads `web/` on each request (refresh the page); changes to `server.py` / `cms_db.py` need a restart.
 
 ## Look of the page (asked for in v0, keep)
-- Header "CMS Massarius" + version + round blue "i" with the text: CMS Thoughts for Massarius, via email scanner /
-  possibly a brain type interface / can run agents.
+- Header "CRM Massarius" + version + round blue "i" (what it is for).
+- Errors: the box bottom left (`showError`), soft yellow, red text, x to close; no `alert()`.
+- SSPs & clients and Colours are sub tabs under the cog.
 - Tabs are 3D light purple buttons (sunken when selected), cog on the right; switching only shows / hides, so
   unsaved edits stay. Editable rows: saved = light green, changed or new = orange, with cancel.
 - Dark mode: `web/dark.css` only overrides colour variables; a new colour needs a `:root` value and dark values in
@@ -59,6 +63,8 @@ small steps unless told otherwise, and an entry in `changelog.md` for each.
 
 ## Next, not built (ask before starting)
 1. Analyse a report when the user asks for it (AnythingLLM, or reading its saved attachment).
+0. Azure DevOps / Zendesk by API (credentials json made by the user, a class reads it; see steps.md). A status
+   per company (asked how). Invoices in the finance / billing boxes.
 2. The monthly billing checklist's own steps (needs the user's steps and days; "every month" lines exist).
 3. BigQuery: key file on this PC, fixed queries (the AI never writes SQL or sees the key), results cached with the
    time checked, a cost cap. `google-cloud-bigquery` is installed.

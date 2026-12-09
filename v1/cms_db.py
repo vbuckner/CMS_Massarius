@@ -1,6 +1,6 @@
-"""MySQL side of CMS Massarius v1: settings, connection, tables and queries.
+"""MySQL side of CRM Massarius v1: settings, connection, tables and queries.
 
-Tables (database from config/settings.json, default cms_v1):
+Tables (database from config/settings.json, default crm_db):
   emails            one row per email per mailbox; unique on (account, message_id)
   email_addresses   who is on each email (from / to / cc), with the domain: how an email is linked to a party
   attachments       the attachment files a scan saved to disk (see attachments.py)
@@ -29,10 +29,11 @@ STEPS_FILE = REPO / "steps.md"
 
 DEFAULT_SETTINGS = {
     "port": 8780, "credentialsPath": r"C:\dev\credentials", "mysqlCredentialsFile": "mysql.json",
-    "database": "cms_v1", "mailboxes": [], "days": 1, "scheduleTimes": ["09:00", "17:00"],
+    "database": "crm_db", "mailboxes": [], "days": 1, "scheduleTimes": ["09:00", "17:00"],
     "saveAttachments": True, "attachmentsPath": r"C:\Dev\CMS_attachments", "ourDomains": ["massarius.com"],
     "myNames": [], "anythingllmCredentialsFile": "anythingllm.json", "anythingllmWorkspace": "cms-tagger",
     "llmBodyChars": 2000, "todoDays": 7, "todoAfterScan": True,
+    "ticketSenders": ["azuredevops@microsoft.com", "zendesk.com"], "alwaysAsk": [],
 }
 
 KINDS = ["ssp", "publisher", "client", "agency", "supplier", "other"]
@@ -381,7 +382,15 @@ REPORT_JOIN = ("LEFT JOIN email_shapes s ON s.email_id = e.id "
                "LEFT JOIN report_rules r ON r.sender = s.sender AND r.shape = s.shape AND r.status = 'report' ")
 
 
-def report_groups(conn, our_domains):
+def is_ticket(sender, ticket_senders):
+    """A ticket system's own email (Azure DevOps, Zendesk): never offered as a report, always read for to-dos.
+    ticket_senders: full addresses, or domains (subdomains included)."""
+    sender = (sender or "").strip().lower()
+    domain = sender.rsplit("@", 1)[-1]
+    return any(sender == t if "@" in t else domain == t or domain.endswith("." + t) for t in ticket_senders)
+
+
+def report_groups(conn, our_domains, ticket_senders=()):
     """{"likely": [...], "reports": [...], "dismissed": [...]}, one entry per sender + subject shape:
     how many, on how many days, and the latest one. "likely" = at least OFTEN, not decided yet."""
     cur = conn.cursor()
@@ -405,7 +414,7 @@ def report_groups(conn, our_domains):
         status = group.pop("status")
         if status:
             out["reports" if status == "report" else "dismissed"].append(group)
-        elif group["count"] >= OFTEN:
+        elif group["count"] >= OFTEN and not is_ticket(group["sender"], ticket_senders):
             out["likely"].append(group)
     out["likely"].sort(key=lambda g: -g["count"])
     return out

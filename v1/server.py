@@ -1,7 +1,7 @@
-"""CMS Massarius v1: the web page on http://127.0.0.1:8780 (this PC only).
+"""CRM Massarius v1: the web page on http://127.0.0.1:8780 (this PC only).
 
     GET  /                          the page
-    GET  /api/info                  version, mailboxes, totals, types
+    GET  /api/info                  version, mailboxes, totals, types, stale (the code changed since the start)
     GET  /api/checks                is everything a scan needs running
     GET  /api/search?q=mobkoi       "Ask about ...": matching SSPs / clients and loose domains
     GET  /api/parties               the list;  GET /api/parties/<id>?offset=0  one of them with its emails
@@ -49,6 +49,14 @@ NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 _scan = {"proc": None}
 _lock = threading.Lock()
 _finding = {"thread": None, "stop": threading.Event(), "total": 0, "checked": 0, "found": 0, "message": ""}
+
+
+def code_stamp():
+    return max(p.stat().st_mtime for p in cms_db.ROOT.glob("*.py"))
+
+
+STARTED = code_stamp()                  # the page is read fresh each time, this code is not: say when it is behind
+RUNNING_VERSION = cms_db.version()
 
 
 def as_json(value):
@@ -169,7 +177,7 @@ def start_checks(settings):
 
 
 class Handler(BaseHTTPRequestHandler):
-    server_version = "CMSMassarius"
+    server_version = "CRMMassarius"
 
     def log_message(self, fmt, *args):          # keep the console quiet
         pass
@@ -253,7 +261,8 @@ class Handler(BaseHTTPRequestHandler):
                 cms_db.ensure_tables(conn)
                 ours = settings["ourDomains"]
                 if parts[1:] == ["info"]:
-                    return self.ok(dict(cms_db.totals(conn), version=cms_db.version(), mailboxes=settings["mailboxes"],
+                    return self.ok(dict(cms_db.totals(conn), version=RUNNING_VERSION, stale=code_stamp() > STARTED,
+                                        mailboxes=settings["mailboxes"],
                                         days=settings["days"], kinds=cms_db.KINDS, elevated=diagnose.is_elevated(),
                                         adminFix=diagnose.ADMIN_FIX, folder=str(cms_db.ROOT),
                                         todoDays=settings["todoDays"]))
@@ -277,7 +286,7 @@ class Handler(BaseHTTPRequestHandler):
                         return self.fail(404, "that one is no longer on the list")
                     return self.ok({"party": party, "emails": emails, "offset": offset, "page": PAGE})
                 if parts[1:] == ["reports"]:
-                    return self.ok(cms_db.report_groups(conn, ours))
+                    return self.ok(cms_db.report_groups(conn, ours, settings["ticketSenders"]))
                 if parts[1:] == ["domains"]:
                     total, domains = cms_db.new_domains(conn, ours, query.get("q", ""))
                     return self.ok({"total": total, "domains": domains, "ignored": cms_db.ignored_domains(conn)})
@@ -395,7 +404,7 @@ def main():
     settings = cms_db.read_settings()
     port = int(os.environ.get("CMS_PORT") or settings["port"])     # CMS_PORT: a second copy, e.g. on test data
     server = ThreadingHTTPServer(("127.0.0.1", port), Handler)
-    print(f"CMS Massarius {cms_db.version()} on http://127.0.0.1:{port}  (Ctrl+C to stop)")
+    print(f"CRM Massarius {cms_db.version()} on http://127.0.0.1:{port}  (Ctrl+C to stop)")
     if diagnose.is_elevated():
         print("\nWARNING: this cmd runs as administrator, so scans started from the page cannot reach Outlook.\n"
               + diagnose.ADMIN_FIX + "\n")
