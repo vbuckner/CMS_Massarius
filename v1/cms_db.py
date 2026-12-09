@@ -9,6 +9,8 @@ Tables (database from config/settings.json, default crm_db):
   ignored_domains   domains you do not want on the list; their attachments are not saved   (your list)
   email_shapes      each email's sender and subject with dates / numbers taken out: how reports are recognised
   report_rules      the sender + subject shape you said is a report, or is not                (your list)
+  tags              the tag names you can put on an email                                     (your list)
+  email_tags        which tags are on which email                                             (your list)
   todos             the to-do list: suggestions from emails and your own lines                (your list)
   todo_checks       the emails AnythingLLM has already been asked about
   runs              every scan
@@ -36,7 +38,7 @@ DEFAULT_SETTINGS = {
     "ticketSenders": ["azuredevops@microsoft.com", "zendesk.com"], "alwaysAsk": [],
 }
 
-KINDS = ["ssp", "publisher", "client", "agency", "supplier", "other"]
+KINDS = ["ssp", "publisher", "client", "agency", "supplier", "finance", "other"]
 # public mail providers: a whole domain of these is never one party - give the full address instead
 PUBLIC_DOMAINS = {"gmail.com", "googlemail.com", "outlook.com", "hotmail.com", "live.com", "yahoo.com", "icloud.com",
                   "me.com", "aol.com", "proton.me", "protonmail.com", "gmx.com", "ziggo.nl", "kpnmail.nl"}
@@ -154,6 +156,9 @@ TABLES = {
   name       VARCHAR(120) NOT NULL,
   kind       VARCHAR(20)  NOT NULL DEFAULT 'other',
   notes      VARCHAR(500) NULL,
+  status_text VARCHAR(1000) NULL COMMENT 'the current status, short',
+  status_by  VARCHAR(10)   NULL COMMENT 'llm = suggested by AnythingLLM and kept as it was; you = written or changed by you',
+  status_on  DATETIME      NULL,
   created_on DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP,
   updated_on DATETIME     NULL ON UPDATE CURRENT_TIMESTAMP,
   UNIQUE KEY uq_name (name)""",
@@ -178,6 +183,20 @@ TABLES = {
   status     ENUM('report','not') NOT NULL,
   created_on DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP,
   PRIMARY KEY (sender, shape)""",
+    "tags": """
+  id         INT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+  name       VARCHAR(60)  NOT NULL,
+  created_on DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  UNIQUE KEY uq_tag (name)""",
+    "email_tags": """
+  email_id   BIGINT UNSIGNED NOT NULL,
+  tag_id     INT UNSIGNED    NOT NULL,
+  source     VARCHAR(10)     NOT NULL DEFAULT 'you' COMMENT 'you, or v0 for the ones copied from the old version',
+  created_on DATETIME        NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (email_id, tag_id),
+  KEY ix_tag (tag_id),
+  CONSTRAINT fk_email_tags_email FOREIGN KEY (email_id) REFERENCES emails (id) ON DELETE CASCADE,
+  CONSTRAINT fk_email_tags_tag FOREIGN KEY (tag_id) REFERENCES tags (id) ON DELETE CASCADE""",
     "todos": """
   id          INT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
   email_id    BIGINT UNSIGNED NULL COMMENT 'the email it came from; empty = your own line',
@@ -185,6 +204,7 @@ TABLES = {
   due         DATE         NULL,
   status      ENUM('suggested','open','done','dismissed') NOT NULL,
   monthly_day TINYINT      NULL COMMENT 'repeats every month on this day',
+  kind        VARCHAR(10)  NOT NULL DEFAULT 'mine' COMMENT 'mine, or finance',
   next_id     INT UNSIGNED NULL COMMENT 'the next month''s line, made when this one was done',
   created_on  DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP,
   done_on     DATETIME     NULL,
@@ -217,6 +237,15 @@ def ensure_tables(conn):
     for name, columns in TABLES.items():                    # in this order: a table before those that point at it
         if name not in present:
             cur.execute(f"CREATE TABLE IF NOT EXISTS {name} ({columns}\n{TABLE_END}")
+    cur.execute("SELECT 1 FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'todos' "
+                "AND COLUMN_NAME = 'kind'")
+    if not cur.fetchone():                                    # a database made before 1.0.4
+        cur.execute("ALTER TABLE todos ADD COLUMN kind VARCHAR(10) NOT NULL DEFAULT 'mine' AFTER monthly_day")
+    cur.execute("SELECT 1 FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'parties' "
+                "AND COLUMN_NAME = 'status_text'")
+    if not cur.fetchone():
+        cur.execute("ALTER TABLE parties ADD COLUMN status_text VARCHAR(1000) NULL, ADD COLUMN status_by VARCHAR(10) NULL, "
+                    "ADD COLUMN status_on DATETIME NULL AFTER notes")
     conn.commit()
     fill_shapes(conn)               # emails stored before reports existed, or by a scan started before that
 
@@ -469,7 +498,7 @@ def list_parties(conn, ids=None):
     """The parties by name, each with its matches, number of emails and the latest one; reports are counted
     apart (reports, last_report)."""
     cur = conn.cursor()
-    cur.execute("SELECT id, name, kind, notes FROM parties ORDER BY name")
+    cur.execute("SELECT id, name, kind, notes, status_text, status_by, status_on FROM parties ORDER BY name")
     parties = [p for p in _rows(cur) if ids is None or p["id"] in ids]
     cur.execute("SELECT party_id, match_text FROM party_matches ORDER BY match_text")
     matches = {}
@@ -529,6 +558,22 @@ def save_party(conn, data, our_domains):
     return party_id
 
 
+def set_status(conn, party_id, text, by="you"):
+    """The status of a company. Empty text clears it. by: 'you', or 'llm' when it is the suggestion as it was."""
+    text = "\n".join(line.rstrip() for line in str(text or "").strip().splitlines())[:1000]
+    if by not in ("you", "llm"):
+        raise ValueError("unknown author")
+    cur = conn.cursor()
+    cur.execute("UPDATE parties SET status_text = %s, status_by = %s, status_on = %s WHERE id = %s",
+                (text or None, by if text else None, datetime.now().replace(microsecond=0) if text else None,
+                 int(party_id)))
+    if not cur.rowcount:
+        cur.execute("SELECT 1 FROM parties WHERE id = %s", (int(party_id),))
+        if not cur.fetchone():
+            raise ValueError("that one is no longer on the list")
+    conn.commit()
+
+
 def add_match(conn, party_id, match, our_domains):
     party = list_parties(conn, [int(party_id)])
     if not party:
@@ -559,11 +604,67 @@ def party_emails(conn, party_id, limit=100, offset=0, reports=False):
                 "GROUP BY e.id ORDER BY e.received_at DESC, e.id DESC LIMIT %s OFFSET %s",
                 args + [int(limit), int(offset)])
     emails = _rows(cur)
+    tagged = tags_of(conn, [e["id"] for e in emails])
     for e in emails:
+        e["tags"] = tagged.get(e["id"], [])
         is_from, is_to = e.pop("is_from"), e.pop("is_to")
         e["direction"] = "from them" if is_from else "to them" if is_to else "copied to them"
         e["can_open"] = bool(e["can_open"])
     return party, emails
+
+
+def tags_of(conn, email_ids):
+    """{email_id: [{"id", "name"}, ...]} by name."""
+    out = {}
+    if email_ids:
+        cur = conn.cursor()
+        cur.execute(f"SELECT et.email_id, t.id, t.name FROM email_tags et JOIN tags t ON t.id = et.tag_id "
+                    f"WHERE et.email_id IN ({','.join(['%s'] * len(email_ids))}) ORDER BY t.name", list(email_ids))
+        for email_id, tag_id, name in cur.fetchall():
+            out.setdefault(email_id, []).append({"id": tag_id, "name": name})
+    return out
+
+
+def list_tags(conn):
+    """Every tag name with the number of emails it is on, for the drop down."""
+    conn.commit()
+    cur = conn.cursor()
+    cur.execute("SELECT t.id, t.name, COUNT(et.email_id) AS emails FROM tags t "
+                "LEFT JOIN email_tags et ON et.tag_id = t.id GROUP BY t.id ORDER BY t.name")
+    return _rows(cur)
+
+
+def add_tag(conn, email_id, name):
+    """Puts a tag on an email; a name not on the list yet is added to it. Upper / lower case is the same tag."""
+    name = " ".join(str(name or "").split())[:60]
+    if not name:
+        raise ValueError("pick a tag or write one")
+    cur = conn.cursor()
+    cur.execute("SELECT 1 FROM emails WHERE id = %s", (int(email_id),))
+    if not cur.fetchone():
+        raise ValueError("that email is no longer held")
+    cur.execute("INSERT IGNORE INTO tags (name) VALUES (%s)", (name,))
+    cur.execute("SELECT id, name FROM tags WHERE name = %s", (name,))
+    tag_id, stored = cur.fetchone()
+    cur.execute("INSERT IGNORE INTO email_tags (email_id, tag_id) VALUES (%s, %s)", (int(email_id), tag_id))
+    conn.commit()
+    return {"id": tag_id, "name": stored}
+
+
+def add_tags(conn, email_ids, name):
+    """The same tag on many emails at once; returns the tag. Nothing is changed when one of them is not valid."""
+    ids = sorted({int(i) for i in email_ids})
+    if not ids:
+        raise ValueError("no email chosen")
+    tag = None
+    for email_id in ids:
+        tag = add_tag(conn, email_id, name)
+    return tag
+
+
+def remove_tag(conn, email_id, tag_id):
+    conn.cursor().execute("DELETE FROM email_tags WHERE email_id = %s AND tag_id = %s", (int(email_id), int(tag_id)))
+    conn.commit()
 
 
 def get_email(conn, email_id):
@@ -644,6 +745,7 @@ def search(conn, text, our_domains):
 # ---------------------------------------------------------------- to-do list
 
 TODO_STATUSES = ("suggested", "open", "done", "dismissed")
+TODO_KINDS = ("mine", "finance")
 SHOWN_FINISHED = 50                 # how many done / not needed lines the page gets
 
 
@@ -669,14 +771,16 @@ def next_month(due, day):
     return date(year, month, min(day, calendar.monthrange(year, month)[1]))
 
 
-def add_todo(conn, text, due=None, monthly=False):
-    """Your own line. monthly: comes back every month on the day of `due`."""
+def add_todo(conn, text, due=None, monthly=False, kind="mine"):
+    """Your own line. monthly: comes back every month on the day of `due`. kind: mine, or finance."""
     text, due = _line(text), _date(due)
+    if kind not in TODO_KINDS:
+        raise ValueError("unknown kind of to-do")
     if monthly and not due:
         raise ValueError("give the first date, so it is known which day of the month it is")
     cur = conn.cursor()
-    cur.execute("INSERT INTO todos (text, due, status, monthly_day) VALUES (%s, %s, 'open', %s)",
-                (text, due, due.day if monthly else None))
+    cur.execute("INSERT INTO todos (text, due, status, monthly_day, kind) VALUES (%s, %s, 'open', %s, %s)",
+                (text, due, due.day if monthly else None, kind))
     conn.commit()
     return cur.lastrowid
 
@@ -685,7 +789,7 @@ def change_todo(conn, todo_id, data):
     """data may hold text, due and status. A monthly line that is done gets next month's line; undoing takes that
     one away again (unless it was done too)."""
     cur = conn.cursor()
-    cur.execute("SELECT id, text, due, status, monthly_day, next_id, done_on, email_id FROM todos WHERE id = %s",
+    cur.execute("SELECT id, text, due, status, monthly_day, next_id, done_on, email_id, kind FROM todos WHERE id = %s",
                 (int(todo_id),))
     found = _rows(cur)
     if not found:
@@ -706,9 +810,10 @@ def change_todo(conn, todo_id, data):
     if new["status"] == "done" and row["status"] != "done":
         new["done_on"] = datetime.now().replace(microsecond=0)
         if new["monthly_day"]:
-            cur.execute("INSERT INTO todos (email_id, text, due, status, monthly_day) VALUES (%s, %s, %s, 'open', %s)",
+            cur.execute("INSERT INTO todos (email_id, text, due, status, monthly_day, kind) "
+                        "VALUES (%s, %s, %s, 'open', %s, %s)",
                         (new["email_id"], new["text"], next_month(new["due"] or date.today(), new["monthly_day"]),
-                         new["monthly_day"]))
+                         new["monthly_day"], new["kind"]))
             new["next_id"] = cur.lastrowid
     elif row["status"] == "done" and new["status"] != "done":
         new["done_on"] = None
@@ -763,7 +868,7 @@ def list_todos(conn, our_domains, party_id=None):
     clients on that email, and "answered": when your company last wrote in that conversation after it."""
     conn.commit()
     cur = conn.cursor()
-    cur.execute("SELECT t.id, t.email_id, t.text, t.due, t.status, t.monthly_day, t.created_on, t.done_on, "
+    cur.execute("SELECT t.id, t.email_id, t.text, t.due, t.status, t.monthly_day, t.kind, t.created_on, t.done_on, "
                 "e.received_at, e.from_name, e.from_email, e.subject, e.account, e.conversation_id, "
                 "e.entry_id IS NOT NULL AS can_open FROM todos t LEFT JOIN emails e ON e.id = t.email_id")
     rows = _rows(cur)

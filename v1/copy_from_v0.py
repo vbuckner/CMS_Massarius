@@ -3,6 +3,8 @@ and starts the SSP / client list from the sender patterns of v0's "ssp" and "cli
 cms_db is only read. Safe to run again: what is already there stays. Prints counts only.
 
     python copy_from_v0.py              # from cms_db into the database of config/settings.json
+    python copy_from_v0.py tags         # only the tag names of v0
+    python copy_from_v0.py email-tags   # the tag names and the tags v0 put on the emails (a few thousand)
 """
 import sys
 
@@ -57,6 +59,25 @@ def seed_parties(conn, source, our_domains):
     return made
 
 
+def copy_tags(conn, source, emails=False):
+    """The tag names of v0 (lookup_tags) go on the tag list. emails=True also puts the tags v0 gave on the same
+    emails (found by mailbox and message id), except the ones you rejected there. Returns (names, tags on emails)."""
+    cur = conn.cursor()
+    cms_db.ensure_tables(conn)
+    cur.execute(f"INSERT IGNORE INTO tags (name) SELECT tag FROM `{source}`.lookup_tags")
+    names = cur.rowcount
+    put = 0
+    if emails:
+        cur.execute("INSERT IGNORE INTO email_tags (email_id, tag_id, source) SELECT n.id, t.id, 'v0' "
+                    f"FROM `{source}`.email_tags et JOIN `{source}`.lookup_tags lt ON lt.id = et.tag_id "
+                    f"JOIN `{source}`.emails o ON o.id = et.email_id "
+                    "JOIN emails n ON n.account = o.account AND n.message_id = o.message_id "
+                    "JOIN tags t ON t.name = lt.tag COLLATE utf8mb4_0900_ai_ci WHERE et.status <> 'rejected'")
+        put = cur.rowcount
+    conn.commit()
+    return names, put
+
+
 def main(source="cms_db"):
     settings = cms_db.read_settings()
     if settings["database"] == source:
@@ -75,4 +96,8 @@ def main(source="cms_db"):
 
 
 if __name__ == "__main__":
+    if sys.argv[1:2] in (["tags"], ["email-tags"]):
+        connection = cms_db.connect(cms_db.read_settings())
+        print("tag names and tags on emails added:", copy_tags(connection, "cms_db", sys.argv[1] == "email-tags"))
+        sys.exit(0)
     sys.exit(main(*sys.argv[1:2]))

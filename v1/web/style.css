@@ -298,7 +298,11 @@ fieldset label { display: block; margin: 2px 0; }
 
 /* ---------------------------------------------------------------- v1: ask, the list */
 .ask-box { width: 100%; max-width: 640px; font-size: 18px; padding: 10px 14px; border-radius: 10px; }
-.found { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 14px; }
+.found { margin-bottom: 14px; }
+.found-group { margin: 4px 0; }
+.found-group > summary { cursor: pointer; font-weight: 600; padding: 2px 0; }
+.found-group > summary .n { margin-left: 6px; padding: 0 7px; border-radius: 9px; background: var(--chip-bg); font-size: 12px; font-weight: 400; }
+.found-group > .btns { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; padding: 6px 0 8px; }
 .found .party { display: inline-flex; align-items: center; gap: 8px; font-weight: 600; }
 .found .party.active { background: var(--selected); border-color: var(--accent); }
 .found .kind { font-size: 11px; font-weight: 400; color: var(--muted); }
@@ -321,9 +325,62 @@ fieldset label { display: block; margin: 2px 0; }
 .dir { display: inline-block; padding: 0 7px; border-radius: 9px; font-size: 11px; white-space: nowrap; border: 1px solid var(--line); }
 .dir.in { background: var(--saved); }
 .dir.out { background: var(--chip-bg); }
-a.open { display: inline-block; padding: 2px 10px; border: 1px solid var(--line); border-radius: 6px; color: var(--accent); text-decoration: none; white-space: nowrap; }
-a.open:hover { border-color: var(--accent); }
+/* the Open in Outlook button: the purple of the menu */
+a.open {
+  display: inline-block; padding: 2px 12px; border-radius: 6px; text-decoration: none; white-space: nowrap; font-weight: 600;
+  color: var(--tab-text); border: 1px solid var(--tab-edge);
+  background: linear-gradient(var(--tab-angle), var(--tab-base) 0, var(--tab-light) var(--tab-band), var(--tab-base) calc(var(--tab-band) * 2), var(--tab-base) 100%);
+  box-shadow: inset 1px 1px 0 rgba(255,255,255,.85), 0 1px 2px rgba(60,30,110,.28);
+}
+a.open:hover { filter: brightness(1.05); }
+a.open:active { transform: translateY(1px); }
+
+/* to-dos: the shrug is for mine, the money for finance / billing (green, with notes floating down while you point at it) */
+.todo-new button.shrug, .todo-new button.money { font-size: 18px; line-height: 1; padding: 3px 10px; }
+.todo-new button.money { position: relative; overflow: hidden; color: #14532d; border-color: #2e9d5b;
+  background: linear-gradient(#d9f7e4, #8fe0ad); }
+.bills { position: absolute; inset: 0; pointer-events: none; }
+.bills i { position: absolute; top: -14px; font: 700 11px/1 system-ui, sans-serif; color: #15803d; opacity: 0; }
+.bills i:nth-child(1) { left: 14%; } .bills i:nth-child(2) { left: 46%; } .bills i:nth-child(3) { left: 74%; }
+.todo-new button.money:hover .bills i, .todo-new button.money:focus-visible .bills i { animation: bill-fall 1.1s linear infinite; }
+.todo-new button.money:hover .bills i:nth-child(2) { animation-delay: .35s; }
+.todo-new button.money:hover .bills i:nth-child(3) { animation-delay: .7s; }
+@keyframes bill-fall { 0% { transform: translateY(0) rotate(-15deg); opacity: 0; } 15% { opacity: 1; }
+  100% { transform: translateY(46px) rotate(20deg); opacity: 0; } }
+@media (prefers-reduced-motion: reduce) { .bills { display: none; } }
+tr.finance > td:first-child { box-shadow: inset 3px 0 0 #2e9d5b; }
+.money-tag { margin-right: 4px; }
 .later { margin: 6px 12px 10px; }
+
+/* tags on an email: small, a + at the start (a - while its pop-up is open), a small bin on each tag */
+.emails-table td.tags-cell { position: relative; font-size: 11px; min-width: 120px; }
+.tag-list { display: flex; flex-wrap: wrap; gap: 3px; align-items: center; }
+.tag-plus { padding: 0 6px; font-size: 13px; line-height: 16px; border-radius: 9px; }
+.tag-chip { display: inline-flex; align-items: center; gap: 2px; padding: 0 3px 0 7px; border-radius: 9px; background: var(--chip-bg);
+  border: 1px solid var(--line); line-height: 16px; white-space: nowrap; }
+.tag-bin { display: none; padding: 1px; border: 0; background: none; color: var(--muted); border-radius: 50%; }
+.tag-chip:hover .tag-bin, .tag-bin:focus-visible { display: inline-flex; }       /* the bin shows on the edge of the tag, on hover */
+.tag-chip:not(:hover) { padding-right: 7px; }
+.tag-chip:hover { padding-right: 3px; }
+.tag-bin:hover { color: var(--error); }
+
+/* the status of a company */
+.status-box { margin: 8px 0 12px; padding: 10px 12px; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; }
+.status-head { display: flex; gap: 10px; align-items: baseline; margin-bottom: 4px; }
+.status-box textarea { width: 100%; box-sizing: border-box; resize: vertical; }
+.status-acts { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-top: 6px; }
+.status-acts button[hidden] { display: none; }
+
+/* tagging many emails at once: the bar only shows when something is ticked */
+.bulk { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; padding: 6px 10px; margin-bottom: 6px;
+  background: var(--chip-bg); border: 1px solid var(--line); border-radius: 8px; }
+.bulk[hidden] { display: none; }
+.bulk select, .bulk input[type=text] { font-size: 12px; padding: 3px 6px; }
+.emails-table .pick { width: 22px; padding-right: 0; }
+.tag-pop { position: absolute; z-index: 6; top: 100%; left: 0; display: flex; flex-direction: column; gap: 6px; width: 190px;
+  padding: 8px; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; box-shadow: 0 6px 20px rgba(0,0,0,.25); }
+.tag-pop select, .tag-pop input { width: 100%; font-size: 12px; padding: 3px 6px; }
+.tag-pop button { align-self: flex-end; font-size: 12px; padding: 2px 10px; }
 .grp > summary .latest { margin-left: 10px; font-weight: 400; font-size: 12px; }
 .report-line { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin-bottom: 8px; }
 .reports-table td.when { white-space: nowrap; color: var(--muted); }

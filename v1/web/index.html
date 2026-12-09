@@ -58,17 +58,21 @@
       automatic mail. After a scan this happens by itself for the new ones. What it finds is a suggestion: <b>Add</b> it
       (change the words first if you like) or say <b>Not needed</b>.</p>
 
-    <h3>Suggested from emails <span id="t-suggested-n" class="count"></span></h3>
-    <div id="t-suggested" class="scroll"></div>
+    <details id="t-sug-fold" class="grp fold"><summary>Suggested from emails <span id="t-suggested-n" class="count"></span></summary>
+      <div id="t-suggested" class="scroll"></div>
+    </details>
 
-    <h3>To do <span id="t-open-n" class="count"></span></h3>
-    <form id="t-new" class="todo-new">
-      <input id="t-text" type="text" maxlength="300" placeholder="Add your own..." autocomplete="off">
-      <label>by <input id="t-due" type="date"></label>
-      <label><input id="t-monthly" type="checkbox"> every month</label>
-      <button type="submit">Add</button>
-    </form>
-    <div id="t-open" class="scroll"></div>
+    <details id="t-open-fold" class="grp fold" open><summary>To do <span id="t-open-n" class="count"></span></summary>
+      <form id="t-new" class="todo-new">
+        <input id="t-text" type="text" maxlength="300" placeholder="Add your own..." autocomplete="off">
+        <label>by <input id="t-due" type="date"></label>
+        <label><input id="t-monthly" type="checkbox"> every month</label>
+        <button type="submit" data-kind="mine" class="shrug" title="Add to my to-dos" aria-label="Add to my to-dos"><svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="5" r="2.4"/><path d="M12 8.5v6.5M12 15l-3 6M12 15l3 6M12 10l-5 1.5-2-3.5M12 10l5 1.5 2-3.5"/></svg></button>
+        <button type="submit" data-kind="finance" class="money" title="Add as a finance / billing to-do" aria-label="Add as a finance to-do">
+          <span class="bills" aria-hidden="true"><i>$</i><i>$</i><i>$</i></span>&#x1F4B5;</button>
+      </form>
+      <div id="t-open" class="scroll"></div>
+    </details>
 
     <details class="ignored"><summary>Done <span id="t-done-n" class="count"></span></summary>
       <div id="t-done" class="scroll"></div>

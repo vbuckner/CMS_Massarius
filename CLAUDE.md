@@ -35,7 +35,7 @@ small steps unless told otherwise, and an entry in `changelog.md` for each.
   docstring), `web/`, `config/settings.json`, `scripts/schedule_scan.ps1`, `copy_from_v0.py` (one-off, done).
 - Tables: `emails` (unique account + message_id; `duplicate_of` / `also_in` for the same email in several
   mailboxes), `email_addresses` (from / to / cc with domain: this is what links an email to a party), `attachments`,
-  `runs`, `email_shapes`; the user's own lists `parties`, `party_matches`, `ignored_domains`, `report_rules` (keep
+  `runs`, `email_shapes`; the user's own lists `parties`, `party_matches`, `ignored_domains`, `report_rules`, `tags`, `email_tags` (keep
   these if data is ever cleared).
 - Reports: `cms_db.subject_shape()` takes dates / numbers out of a subject ('' for replies and forwards); a report is
   a sender + shape the user marked. Left out of a party's emails, never analysed unless asked. If the shape rules
@@ -56,6 +56,15 @@ small steps unless told otherwise, and an entry in `changelog.md` for each.
 - Header "CRM Massarius" + version + round blue "i" (what it is for).
 - Errors: the box bottom left (`showError`), soft yellow, red text, x to close; no `alert()`.
 - SSPs & clients and Colours are sub tabs under the cog.
+- Ask: party buttons in sections (clients + publishers, SSPs, finance, others), each A to Z and folding. Email lists have a
+  tick box per email + select-all (a bar to tag many at once, hidden until something is ticked) and a Tags column (small +,
+  shown as - while its pop-up is open; the bin on a tag shows on hover). v0's tags can be copied: `copy_from_v0.py tags|email-tags`.
+- Status per company: `status.py` drafts it with AnythingLLM from the last 8 emails (a draft only; the page saves it on Save,
+  `status_by` llm / you).
+- To-dos have a `kind` (mine / finance): the shrug button adds mine, the green money button adds finance. Open buttons are purple.
+- steps.md is laid out: newest requests, still open (lettered A-G), goals, targets/restrictions, done earlier. Keep that.
+- When editing a prompt or file with a script, re-check the result afterwards: a later edit in the same script once
+  overwrote the stricter to-do question (SYSTEM in todo.py must contain 'needed is true only').
 - Tabs are 3D light purple buttons (sunken when selected), cog on the right; switching only shows / hides, so
   unsaved edits stay. Editable rows: saved = light green, changed or new = orange, with cancel.
 - Dark mode: `web/dark.css` only overrides colour variables; a new colour needs a `:root` value and dark values in

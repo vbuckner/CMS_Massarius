@@ -195,14 +195,19 @@ class LocalLLM:
         return reply.get("textResponse") or ""
 
 
-SYSTEM = ("You read one email for Massarius, an ad-tech company that helps publishers earn from advertising. "
-          "Decide whether somebody at Massarius{names} has to do, update, check, pay, send or answer something because "
-          "of this email. Not things to do: adverts, newsletters, sales offers from strangers, automatic notices that "
-          "need nothing, thanks, information only, or things only the sender will do. "
-          'Reply with JSON only: {{"todo": "...", "due": "YYYY-MM-DD"}}. todo is one short line in English that starts '
-          "with a verb and says who or what it is about, at most 20 words, without naming the reader; an empty string "
-          "when there is nothing to do. due is only a date by which the email asks for it, taken from the days given "
-          "above the email; an empty string when it asks for no date. /no_think")
+# "needed" first: asked only for a line, the model found something to "check" in almost every email
+SYSTEM = ("You read one email for Massarius, an ad-tech company that helps publishers earn from advertising. First decide "
+          "whether somebody at Massarius{names} now has to act because of it. needed is true only when the email asks us "
+          "to do, send, fix, check, change, approve, pay or answer something, reports a problem we have to solve, or "
+          "sends us an invoice to pay. needed is false for: thanks and confirmations; information, announcements and "
+          "notices (holidays, a new address of a web page, 'please note'); proof that a payment was made to us; a "
+          "document sent only for our records; the sender saying what they will do themselves; an agreed meeting; sales "
+          "offers, adverts, newsletters and automatic messages. 'Please find attached' or 'please note' on its own is "
+          "not a request. "
+          'Reply with JSON only: {{"needed": true, "todo": "...", "due": "YYYY-MM-DD"}}. todo is one short line in '
+          "English that starts with a verb and says who or what it is about, at most 20 words, without naming the "
+          "reader; an empty string when needed is false. due is only a date by which the email asks for it, taken from "
+          "the days given above the email; an empty string when it asks for no date. /no_think")
 
 
 def read_answer(answer, received):

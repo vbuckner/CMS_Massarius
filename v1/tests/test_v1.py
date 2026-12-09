@@ -47,7 +47,7 @@ def fake(n, account="vincent@massarius.com", from_email="someone@example.test", 
 def empty_tables(conn):
     cms_db.ensure_tables(conn)
     cur = conn.cursor()
-    for table in ("party_matches", "parties", "ignored_domains", "report_rules", "runs", "todos",
+    for table in ("party_matches", "parties", "ignored_domains", "report_rules", "runs", "todos", "tags",
                   "emails"):                                                          # emails takes its rows along
         cur.execute(f"DELETE FROM {table}")
     conn.commit()
@@ -305,6 +305,11 @@ class RequestTests(unittest.TestCase):
 
 
 class TodoTests(Base):
+    def test_the_stricter_question_is_in_place(self):
+        # an edit script once overwrote it with the old wording, and 40 of 41 emails got a suggestion
+        self.assertIn("needed is true only", todo.SYSTEM)
+        self.assertIn("needed is false for", todo.SYSTEM)
+
     def find(self, llm=None, **more):
         return todo.find_todos(self.conn, SETTINGS, 7, say=lambda _text: None, llm=llm or FakeLLM(), **more)
 
@@ -402,6 +407,31 @@ class TodoTests(Base):
         self.assertEqual((line["text"], line["due"], line["monthly_day"]), ("Send all", None, None))
         cms_db.delete_todo(self.conn, third)
         self.assertNotIn(third, [t["id"] for t in self.todos()["open"]])
+
+
+class TagTests(Base):
+    def test_tags_on_emails(self):
+        cms_db.save_emails(self.conn, [fake(1, from_email="ana@mobkoi.com"), fake(2, from_email="ana@mobkoi.com")])
+        party = cms_db.save_party(self.conn, {"name": "Mobkoi", "kind": "ssp", "matches": ["mobkoi.com"]}, OURS)
+        first, second = [e["id"] for e in cms_db.party_emails(self.conn, party)[1]]
+        invoice = cms_db.add_tag(self.conn, first, "  Invoice  ")
+        self.assertEqual(cms_db.add_tag(self.conn, first, "invoice"), invoice)                  # the same tag
+        cms_db.add_tag(self.conn, second, "invoice")
+        cms_db.add_tag(self.conn, first, "Chase")
+        tagged = {e["id"]: [t["name"] for t in e["tags"]] for e in cms_db.party_emails(self.conn, party)[1]}
+        self.assertEqual(tagged, {first: ["Chase", "Invoice"], second: ["Invoice"]})
+        self.assertEqual([(t["name"], t["emails"]) for t in cms_db.list_tags(self.conn)], [("Chase", 1), ("Invoice", 2)])
+        cms_db.remove_tag(self.conn, first, invoice["id"])
+        self.assertEqual([t["emails"] for t in cms_db.list_tags(self.conn)], [1, 1])
+        cms_db.remove_tag(self.conn, first, invoice["id"])                                        # twice is fine
+        for bad in ("", "   "):
+            with self.assertRaises(ValueError):
+                cms_db.add_tag(self.conn, first, bad)
+        with self.assertRaises(ValueError):
+            cms_db.add_tag(self.conn, 0, "x")
+        self.conn.cursor().execute("DELETE FROM emails WHERE id = %s", (second,))
+        self.conn.commit()
+        self.assertEqual(self.count("SELECT COUNT(*) FROM email_tags"), 1)                      # goes with its email
 
 
 class Box:
@@ -583,6 +613,74 @@ class ServerTests(Base):
         self.assertEqual(self.call("/api/reports", dict(body, status="maybe"))[0], 400)
         self.assertEqual(self.call("/api/info")[1]["reports"], 4)
 
+    def test_finance_todos_and_many_tags_at_once(self):
+        cms_db.save_emails(self.conn, [fake(1, from_email="ana@mobkoi.com"), fake(2, from_email="ana@mobkoi.com")])
+        party = self.call("/api/parties", {"name": "Mobkoi", "matches": ["mobkoi.com"]})[1]["id"]
+        ids = [e["id"] for e in self.call(f"/api/parties/{party}")[1]["emails"]]
+        self.assertEqual(self.call("/api/tags/add", {"email_ids": ids, "tag": "Invoice"})[0], 200)
+        self.assertEqual([len(e["tags"]) for e in self.call(f"/api/parties/{party}")[1]["emails"]], [1, 1])
+        self.assertEqual(self.call("/api/tags")[1][0]["emails"], 2)
+        self.assertEqual(self.call("/api/tags/add", {"email_ids": [], "email_id": ids[0], "tag": "Chase"})[0], 200)
+        self.assertEqual(self.call("/api/todos", {"text": "Pay the hosting bill", "due": "2026-12-20", "monthly": True,
+                                                  "kind": "finance"})[0], 200)
+        self.assertEqual(self.call("/api/todos", {"text": "Call Ana"})[0], 200)
+        self.assertEqual(self.call("/api/todos", {"text": "x", "kind": "other"})[0], 400)
+        lines = {t["text"]: t["kind"] for t in self.call("/api/todos")[1]["open"]}
+        self.assertEqual(lines, {"Pay the hosting bill": "finance", "Call Ana": "mine"})
+        first = [t for t in self.call("/api/todos")[1]["open"] if t["kind"] == "finance"][0]
+        self.call("/api/todos/change", {"id": first["id"], "status": "done"})
+        self.assertEqual(sorted(t["kind"] for t in self.call("/api/todos")[1]["open"]), ["finance", "mine"])   # next month's
+
+    def test_status_of_a_company(self):
+        cms_db.save_emails(self.conn, [fake(n, from_email="ana@mobkoi.com", subject=f"Topic {n}") for n in range(3)])
+        party = self.call("/api/parties", {"name": "Mobkoi", "kind": "ssp", "matches": ["mobkoi.com"]})[1]["id"]
+        self.assertIsNone(self.call(f"/api/parties/{party}")[1]["party"]["status_text"])
+        asked = []
+
+        class Statusy:
+            def __init__(self, _settings=None):
+                pass
+
+            def check(self):
+                pass
+
+            def ask(self, system, user):
+                asked.append((system, user))
+                return "<think>hm</think>\n- Waiting for the numbers.\n- Nothing from us."
+
+        real, todo.LocalLLM = todo.LocalLLM, Statusy
+        try:
+            status_, draft = self.call("/api/parties/status/suggest", {"id": party})
+        finally:
+            todo.LocalLLM = real
+        self.assertEqual((status_, draft["text"]), (200, "Waiting for the numbers.\nNothing from us."))
+        self.assertIn("Mobkoi (ssp)", asked[0][0])
+        self.assertIn("Topic 2", asked[0][1])
+        self.assertIsNone(self.call(f"/api/parties/{party}")[1]["party"]["status_text"])           # a draft is not saved
+        self.assertEqual(self.call("/api/parties/status", {"id": party, "text": draft["text"], "by": "llm"})[0], 200)
+        found = self.call(f"/api/parties/{party}")[1]["party"]
+        self.assertEqual((found["status_text"], found["status_by"]), (draft["text"], "llm"))
+        self.call("/api/parties/status", {"id": party, "text": "My own words"})
+        self.assertEqual(self.call(f"/api/parties/{party}")[1]["party"]["status_by"], "you")
+        self.assertEqual(self.call("/api/parties/status", {"id": party, "text": " "})[0], 200)
+        self.assertIsNone(self.call(f"/api/parties/{party}")[1]["party"]["status_text"])
+        self.assertEqual(self.call("/api/parties/status", {"id": party, "text": "x", "by": "bot"})[0], 400)
+        self.assertEqual(self.call("/api/parties/status", {"id": 0, "text": "x"})[0], 400)
+        empty = self.call("/api/parties", {"name": "Nobody", "matches": ["nobody.test"]})[1]["id"]
+        self.assertEqual(self.call("/api/parties/status/suggest", {"id": empty})[0], 400)           # no emails held
+
+    def test_tags_over_the_page(self):
+        cms_db.save_emails(self.conn, [fake(1, from_email="ana@mobkoi.com")])
+        party = self.call("/api/parties", {"name": "Mobkoi", "kind": "finance", "matches": ["mobkoi.com"]})[1]["id"]
+        email = self.call(f"/api/parties/{party}")[1]["emails"][0]
+        status, tag = self.call("/api/tags/add", {"email_id": email["id"], "tag": "Chase"})
+        self.assertEqual((status, tag["name"]), (200, "Chase"))
+        self.assertEqual(self.call(f"/api/parties/{party}")[1]["emails"][0]["tags"], [tag])
+        self.assertEqual(self.call("/api/tags")[1][0]["emails"], 1)
+        self.assertEqual(self.call("/api/tags/add", {"email_id": email["id"], "tag": " "})[0], 400)
+        self.assertEqual(self.call("/api/tags/remove", {"email_id": email["id"], "tag_id": tag["id"]})[0], 200)
+        self.assertEqual(self.call(f"/api/parties/{party}")[1]["emails"][0]["tags"], [])
+
     def test_the_page_is_told_when_the_code_changed(self):
         self.assertIs(self.call("/api/info")[1]["stale"], False)
         real, server.STARTED = server.STARTED, 0
@@ -639,9 +737,11 @@ class CopyTests(Base):
         for table in ("emails", "attachments"):
             columns = cms_db.TABLES[table].replace("saved_on ", "created_on ")      # what v0 calls it
             cur.execute(f"CREATE TABLE {table} ({columns}\n{cms_db.TABLE_END}")
-        cur.execute("CREATE TABLE lookup_tags (tag VARCHAR(40), sender_patterns TEXT)")
-        cur.execute("INSERT INTO lookup_tags VALUES ('ssp', 'mobkoi.com\\nnobody.test\\nreports@'), "
-                    "('client', '@shop.test'), ('internal', 'massarius.com')")
+        cur.execute("DROP TABLE IF EXISTS email_tags")
+        cur.execute("CREATE TABLE lookup_tags (id INT, tag VARCHAR(40), sender_patterns TEXT)")
+        cur.execute("INSERT INTO lookup_tags VALUES (1, 'ssp', 'mobkoi.com\\nnobody.test\\nreports@'), "
+                    "(2, 'client', '@shop.test'), (3, 'internal', 'massarius.com')")
+        cur.execute("CREATE TABLE email_tags (email_id BIGINT, tag_id INT, status VARCHAR(10))")
         rows = [fake(1, from_email="ana@mobkoi.com"), fake(2, from_email="bo@shop.test"),
                 fake(1, account="Massarius | Billing", from_email="ana@mobkoi.com")]
         columns = copy_from_v0.COLUMNS
@@ -649,6 +749,9 @@ class CopyTests(Base):
                         [[r.get(c) for c in columns] for r in rows])
         cur.execute("INSERT INTO attachments (email_id, file_name, kind, size_bytes, sha256, saved_path) "
                     "SELECT MIN(id), 'a.pdf', 'pdf', 3, REPEAT('a', 64), 'C:/made/up/a.pdf' FROM emails")
+        cur.execute("INSERT INTO email_tags SELECT id, 1, 'auto' FROM emails WHERE from_email = 'ana@mobkoi.com' "
+                    "UNION SELECT id, 3, 'auto' FROM emails WHERE from_email = 'bo@shop.test' "
+                    "UNION SELECT id, 2, 'rejected' FROM emails WHERE from_email = 'bo@shop.test'")
         self.source.commit()
 
     def tearDown(self):
@@ -665,6 +768,15 @@ class CopyTests(Base):
                          [("Mobkoi", "ssp", 1), ("Shop", "client", 1)])
         self.assertEqual(copy_from_v0.copy(self.conn, SOURCE_DB), {"emails": 0, "files": 0})   # safe to run again
         self.assertEqual(copy_from_v0.seed_parties(self.conn, SOURCE_DB, OURS), 0)
+
+    def test_the_tags_of_v0(self):
+        copy_from_v0.copy(self.conn, SOURCE_DB)
+        self.assertEqual(copy_from_v0.copy_tags(self.conn, SOURCE_DB), (3, 0))
+        self.assertEqual([t["name"] for t in cms_db.list_tags(self.conn)], ["client", "internal", "ssp"])
+        self.assertEqual(self.count("SELECT COUNT(*) FROM email_tags"), 0)
+        self.assertEqual(copy_from_v0.copy_tags(self.conn, SOURCE_DB, emails=True), (0, 3))      # the rejected one not
+        self.assertEqual(copy_from_v0.copy_tags(self.conn, SOURCE_DB, emails=True), (0, 0))      # safe to run again
+        self.assertEqual(sorted(t["emails"] for t in cms_db.list_tags(self.conn)), [0, 1, 2])
 
 
 if __name__ == "__main__":

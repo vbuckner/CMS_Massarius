@@ -17,6 +17,11 @@
     POST /api/todos/delete          {"id": n}
     GET  /api/todos/find?days=7     is AnythingLLM being asked, how far, and how many emails wait
     POST /api/todos/find            {"days": n}  starts asking;  POST /api/todos/stop  ends it
+    GET  /api/tags                  the tag names, each with how many emails have it
+    POST /api/parties/status        {"id", "text", "by": "you" | "llm"}  (empty text clears it)
+    POST /api/parties/status/suggest {"id"}  AnythingLLM's draft from the latest emails (not saved)
+    POST /api/tags/add              {"email_id" or "email_ids": [..], "tag": "name"}  (a new name is added to the list)
+    POST /api/tags/remove           {"email_id", "tag_id"}
     GET  /api/domains?q=            domains not on the list yet, and the ignored ones
     POST /api/domains/ignore        {"domain": "...", "ignore": true}
     GET  /api/emails/<id>           one email with its text and saved files
@@ -40,6 +45,7 @@ from urllib.parse import parse_qs, urlparse
 
 import cms_db
 import diagnose
+import status
 import todo
 
 WEB = cms_db.ROOT / "web"
@@ -266,6 +272,8 @@ class Handler(BaseHTTPRequestHandler):
                                         days=settings["days"], kinds=cms_db.KINDS, elevated=diagnose.is_elevated(),
                                         adminFix=diagnose.ADMIN_FIX, folder=str(cms_db.ROOT),
                                         todoDays=settings["todoDays"]))
+                if parts[1:] == ["tags"]:
+                    return self.ok(cms_db.list_tags(conn))
                 if parts[1:] == ["todos"]:
                     party = int(query["party"]) if query.get("party") else None
                     return self.ok(cms_db.list_todos(conn, ours, party))
@@ -369,6 +377,15 @@ class Handler(BaseHTTPRequestHandler):
                     return self.ok(stop_scan(conn, bool(data.get("force"))))
                 if parts[1:] == ["parties"]:
                     return self.ok({"id": cms_db.save_party(conn, data, ours)})
+                if parts[1:] == ["parties", "status"]:
+                    cms_db.set_status(conn, data["id"], data.get("text"), data.get("by") or "you")
+                    return self.ok({"saved": True})
+                if parts[1:] == ["parties", "status", "suggest"]:
+                    # a draft only: nothing is saved until the page sends it back with Save
+                    try:
+                        return self.ok({"text": status.suggest(conn, settings, int(data["id"]))})
+                    except RuntimeError as err:
+                        return self.fail(503, str(err))
                 if parts[1:] == ["parties", "add-match"]:
                     return self.ok({"id": cms_db.add_match(conn, data["id"], data["match"], ours)})
                 if parts[1:] == ["parties", "delete"]:
@@ -377,9 +394,15 @@ class Handler(BaseHTTPRequestHandler):
                 if parts[1:] == ["reports"]:
                     cms_db.set_report(conn, data["sender"], data["shape"], data.get("status"))
                     return self.ok({"saved": True})
+                if parts[1:] == ["tags", "add"]:
+                    ids = data.get("email_ids") or [data["email_id"]]            # one email, or a whole selection
+                    return self.ok(cms_db.add_tags(conn, ids, data.get("tag")))
+                if parts[1:] == ["tags", "remove"]:
+                    cms_db.remove_tag(conn, data["email_id"], data["tag_id"])
+                    return self.ok({"removed": True})
                 if parts[1:] == ["todos"]:
                     return self.ok({"id": cms_db.add_todo(conn, data.get("text"), data.get("due"),
-                                                          bool(data.get("monthly")))})
+                                                          bool(data.get("monthly")), data.get("kind") or "mine")})
                 if parts[1:] == ["todos", "change"]:
                     cms_db.change_todo(conn, data["id"], data)
                     return self.ok({"saved": True})

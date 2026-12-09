@@ -2,6 +2,24 @@
 
 Newest first. One entry per version (the `version:` line in steps.md). Up to v 0.0.14: see `v0/changelog.md`.
 
+## v 1.0.4 (2026-12-09)
+- Ask: the buttons are in sections - Clients (with publishers), SSPs, Finance, Others - each A to Z and each folds
+  away. New company type 'finance'.
+- Tags on emails: a small Tags column in the email lists; a small + opens a pop-up (pick a tag or write a new one),
+  shown as - while open; each tag has a small bin. New tables `tags` and `email_tags`.
+- `copy_from_v0.py tags` / `email-tags` brings over v0's 13 tag names / the tags v0 put on the emails.
+- To-do tab: a drawn shrugging-person button adds your own line, a green money button adds a finance / billing line
+  (new column `kind` on `todos`, added to an existing database by itself; a monthly one keeps its kind). 'Suggested from
+  emails' is a fold, closed at the start; 'To do' is a fold, open at the start.
+- Status per company (Ask tab): a 'Status' box on each company; 'Suggest from the latest emails' has AnythingLLM (on
+  this PC) draft it from the last 8 emails, you change it and Save it (new columns `status_text`, `status_by`,
+  `status_on` on `parties`, added to an existing database by itself). New file `status.py`.
+- Every Open (in Outlook) button has the purple of the menu.
+- Tags on many emails at once: a tick box per email and a select-all box per list; a bar shows only when something is
+  ticked (pick or write a tag, Apply). The bin on a tag shows when you point at the tag.
+- The to-do suggestions from the first wording were cleared and asked again with the stricter question. (The first
+  redo used the old wording by mistake - the stricter text had been overwritten by a later edit - so it was done again.)
+
 ## v 1.0.3 (2026-12-08)
 - Title is now CRM Massarius. The database cms_v1 was renamed to crm_db (same rows).
 - Errors show in a box bottom left (soft yellow, red text, x to close) instead of browser pop-ups.

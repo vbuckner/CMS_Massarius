@@ -2,7 +2,8 @@
 // Everything from an email is put on the page as text, never as HTML.
 "use strict";
 const $ = (sel) => document.querySelector(sel);
-const state = { info: null, party: null, parties: [], offset: 0, reportsOpen: false, sub: "parties" };
+const state = { info: null, party: null, parties: [], offset: 0, reportsOpen: false, sub: "parties", tags: [],
+  closedGroups: {} };
 
 function el(tag, attrs = {}, ...kids) {
   const node = document.createElement(tag);
@@ -120,10 +121,27 @@ $("#q").addEventListener("keydown", (e) => {
   ask().then(() => { const first = $("#ask-found .party"); if (first && $("#q").value.trim()) first.click(); });
 });
 
+// the buttons in sections: clients, SSPs, finance, others; each A to Z and each folds away
+const SECTIONS = [["Clients", ["client", "publisher"]], ["SSPs", ["ssp"]], ["Finance", ["finance"]], ["Others", null]];
+
+function partySections(parties) {
+  const named = SECTIONS.slice(0, -1).flatMap(([, kinds]) => kinds);
+  return SECTIONS.map(([title, kinds]) => {
+    const own = parties.filter((p) => (kinds ? kinds.includes(p.kind) : !named.includes(p.kind)))
+      .sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: "base" }));
+    if (!own.length) return null;
+    const box = el("details", { class: "found-group" }, el("summary", {}, title, el("span", { class: "n" }, String(own.length))),
+      el("div", { class: "btns" }, own.map((p) => el("button", {
+        class: "party" + (state.party === p.id ? " active" : ""), "data-id": p.id, type: "button",
+        onclick: () => showParty(p.id) }, p.name, el("span", { class: "kind" }, p.kind), el("span", { class: "n" }, String(p.emails))))));
+    box.open = !state.closedGroups[title];
+    box.addEventListener("toggle", () => { state.closedGroups[title] = !box.open; });
+    return box;
+  }).filter(Boolean);
+}
+
 function renderFound(text, found) {
-  const parts = found.parties.map((p) => el("button", {
-    class: "party" + (state.party === p.id ? " active" : ""), "data-id": p.id, type: "button",
-    onclick: () => showParty(p.id) }, p.name, el("span", { class: "kind" }, p.kind), el("span", { class: "n" }, String(p.emails))));
+  const parts = partySections(found.parties);
   if (found.domains.length) {
     parts.push(el("div", { class: "loose" }, el("p", { class: "muted" }, "Domains not on your list that match:"),
       found.domains.map((d) => domainAdder(d, () => { loadInfo(); ask(); }))));
@@ -158,22 +176,133 @@ async function showParty(id, offset = 0) {
   }
 }
 
+// ------------------------------------------------ tags on an email: a small + opens the pop-up, a bin removes one
+function icon(d, size = 12) {
+  const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  svg.setAttribute("viewBox", "0 0 24 24");
+  svg.setAttribute("width", String(size));
+  svg.setAttribute("height", String(size));
+  const path = document.createElementNS("http://www.w3.org/2000/svg", "path");
+  path.setAttribute("d", d);
+  path.setAttribute("fill", "currentColor");
+  svg.append(path);
+  return svg;
+}
+const BIN = "M6 19a2 2 0 0 0 2 2h8a2 2 0 0 0 2-2V7H6v12zM19 4h-3.5l-1-1h-5l-1 1H5v2h14V4z";
+
+async function loadTags() {
+  state.tags = await api("/api/tags").catch((err) => { showError(err); return state.tags; });
+}
+
+function tagCell(e) {
+  const cell = el("td", { class: "tags-cell" });
+  cell.addEventListener("click", (ev) => ev.stopPropagation());        // not a click on the row
+  const plus = el("button", { type: "button", class: "tag-plus", title: "Add a tag" }, "+");
+  const list = el("div", { class: "tag-list" });
+  let pop = null;
+  const draw = () => {
+    list.replaceChildren(plus, ...e.tags.map((t) => el("span", { class: "tag-chip" }, t.name,
+      el("button", { type: "button", class: "tag-bin", title: "Remove this tag from the email", onclick: async () => {
+        try { await api("/api/tags/remove", { email_id: e.id, tag_id: t.id }); e.tags = e.tags.filter((x) => x.id !== t.id); draw(); loadTags(); }
+        catch (err) { showError(err); }
+      } }, icon(BIN)))));
+  };
+  const add = async (name) => {
+    if (!name.trim()) return;
+    try {
+      const tag = await api("/api/tags/add", { email_id: e.id, tag: name });
+      if (!e.tags.some((x) => x.id === tag.id)) e.tags = [...e.tags, tag].sort((a, b) => a.name.localeCompare(b.name));
+      await loadTags();
+      draw();
+      if (pop) openPop();
+    } catch (err) { showError(err); }
+  };
+  const openPop = () => {
+    if (pop) pop.remove();
+    const have = new Set(e.tags.map((t) => t.id));
+    const pick = el("select", { title: "A tag from the list" }, el("option", { value: "" }, "pick a tag..."),
+      state.tags.filter((t) => !have.has(t.id)).map((t) => el("option", { value: t.name }, t.name)));
+    const fresh = el("input", { type: "text", maxlength: "60", placeholder: "or a new tag", autocomplete: "off" });
+    pick.addEventListener("change", () => add(pick.value));
+    fresh.addEventListener("keydown", (ev) => { if (ev.key === "Enter") { ev.preventDefault(); add(fresh.value); } if (ev.key === "Escape") closePop(); });
+    pop = el("div", { class: "tag-pop" }, pick, fresh, el("button", { type: "button", onclick: () => add(fresh.value) }, "Add"));
+    cell.append(pop);
+    plus.textContent = "\u2212";
+    plus.title = "Close";
+    fresh.focus();
+  };
+  const closePop = () => { if (pop) pop.remove(); pop = null; plus.textContent = "+"; plus.title = "Add a tag"; };
+  plus.addEventListener("click", async () => {
+    if (pop) return closePop();
+    if (!state.tags.length) await loadTags();
+    openPop();
+  });
+  cell.append(list);
+  cell.refresh = draw;
+  draw();
+  return cell;
+}
+
 function emailTable(emails) {
-  const rows = emails.map((e) => {
+  const cells = new Map();                       // email id -> its tag cell, to draw again after tagging many at once
+  const boxes = [];
+  const all = el("input", { type: "checkbox", title: "Select / deselect every email in this list" });
+  const bar = el("div", { class: "bulk", hidden: true });
+  const chosen = () => emails.filter((e, i) => boxes[i].checked);
+  const drawBar = () => {
+    const picked = chosen();
+    all.checked = picked.length === emails.length;
+    all.indeterminate = picked.length > 0 && picked.length < emails.length;
+    bar.hidden = !picked.length;
+    if (!picked.length) return;
+    const pick = el("select", { title: "A tag from the list" }, el("option", { value: "" }, "pick a tag..."),
+      state.tags.map((t) => el("option", { value: t.name }, t.name)));
+    const fresh = el("input", { type: "text", maxlength: "60", placeholder: "or a new tag", autocomplete: "off" });
+    const apply = async () => {
+      const name = (fresh.value || pick.value).trim();
+      if (!name) return showError(new Error("Pick a tag or write a new one first."));
+      try {
+        const tag = await api("/api/tags/add", { email_ids: picked.map((e) => e.id), tag: name });
+        for (const e of picked) {
+          if (!e.tags.some((x) => x.id === tag.id)) e.tags = [...e.tags, tag].sort((a, b) => a.name.localeCompare(b.name));
+          cells.get(e.id).refresh();
+        }
+        await loadTags();
+        drawBar();
+      } catch (err) { showError(err); }
+    };
+    fresh.addEventListener("keydown", (ev) => { if (ev.key === "Enter") { ev.preventDefault(); apply(); } });
+    bar.replaceChildren(el("b", {}, `${picked.length} selected`), pick, fresh,
+      el("button", { type: "button", class: "primary", onclick: apply }, "Apply tag to them"),
+      el("button", { type: "button", onclick: () => { boxes.forEach((b) => { b.checked = false; }); drawBar(); } }, "Clear"));
+  };
+  all.addEventListener("change", () => { boxes.forEach((b) => { b.checked = all.checked; }); drawBar(); });
+  const rows = emails.map((e, i) => {
+    const box = el("input", { type: "checkbox", title: "Select" });
+    boxes.push(box);
+    box.addEventListener("change", drawBar);
+    const pickCell = el("td", { class: "pick" }, box);
+    pickCell.addEventListener("click", (ev) => ev.stopPropagation());
+    const tags = tagCell(e);
+    cells.set(e.id, tags);
     const row = el("tr", { class: "clickable", title: "Show the text" },
+      pickCell,
       el("td", { class: "when" }, short(e.received_at)),
       el("td", {}, el("span", { class: "dir " + (e.direction === "from them" ? "in" : "out") }, e.direction)),
       el("td", { title: e.from_email || "" }, e.from_name || e.from_email || ""),
       el("td", {}, e.subject || "(no subject)", e.attachment_count ? el("span", { class: "muted" }, ` (${e.attachment_count} attached)`) : null),
+      tags,
       el("td", { class: "acct" }, e.account, e.also_in ? el("div", { class: "also" }, "also in: " + e.also_in) : null),
       el("td", {}, e.can_open ? el("a", { class: "open", href: "/open/" + e.id, target: "_blank", rel: "noopener",
         title: "Open in Outlook (Outlook marks it as read)", onclick: (ev) => ev.stopPropagation() }, "Open") : null));
     row.addEventListener("click", () => togglePreview(row, e.id));
     return row;
   });
-  return el("div", { class: "scroll" }, el("table", { class: "list emails-table" },
-    el("thead", {}, el("tr", {}, ["Date", "", "From", "Subject", "Mailbox", ""].map((h) => el("th", {}, h)))),
-    el("tbody", {}, rows)));
+  if (!state.tags.length) loadTags();
+  return el("div", {}, bar, el("div", { class: "scroll" }, el("table", { class: "list emails-table" },
+    el("thead", {}, el("tr", {}, el("th", { class: "pick" }, all),
+      ["Date", "", "From", "Subject", "Tags", "Mailbox", ""].map((h) => el("th", {}, h)))),
+    el("tbody", {}, rows))));
 }
 
 function pagerFor(total, shown, offset, page, go) {
@@ -206,6 +335,48 @@ function reportsFold(party) {
   return fold;
 }
 
+// the status of a company: AnythingLLM drafts it from the latest emails, you may change it; saved only on Save
+function statusBox(party) {
+  const text = el("textarea", { rows: "3", maxlength: "1000", placeholder: "No status yet: write one, or ask AnythingLLM to suggest it from the latest emails." }, party.status_text || "");
+  const who = el("span", { class: "muted" });
+  const save = el("button", { type: "button", hidden: true }, "Save");
+  const undo = el("button", { type: "button", hidden: true }, "Cancel");
+  const suggest = el("button", { type: "button", title: "Reads the latest emails with them on this PC (about half a minute)" }, "Suggest from the latest emails");
+  let draft = null;                     // the suggestion as it came, to tell whether you changed it
+  const show = () => {
+    who.textContent = party.status_text ? (party.status_by === "llm" ? "suggested by AnythingLLM, " : "written by you, ") + short(party.status_on) : "";
+  };
+  const dirty = () => { save.hidden = undo.hidden = text.value === (party.status_text || ""); };
+  text.addEventListener("input", dirty);
+  undo.addEventListener("click", () => { text.value = party.status_text || ""; draft = null; dirty(); });
+  save.addEventListener("click", async () => {
+    const by = draft !== null && text.value === draft ? "llm" : "you";
+    try {
+      await api("/api/parties/status", { id: party.id, text: text.value, by });
+      party.status_text = text.value.trim() || null;
+      party.status_by = party.status_text ? by : null;
+      party.status_on = new Date().toISOString().slice(0, 19).replace("T", " ");
+      draft = null; show(); dirty();
+    } catch (err) { showError(err); }
+  });
+  suggest.addEventListener("click", async () => {
+    if (text.value.trim() && text.value !== (party.status_text || "") && !confirm("Replace what you have typed in the box with a new suggestion?")) return;
+    suggest.disabled = true;
+    suggest.textContent = "Asking AnythingLLM...";
+    try {
+      draft = (await api("/api/parties/status/suggest", { id: party.id })).text;
+      text.value = draft;
+      dirty();
+    } catch (err) { showError(err); }
+    suggest.disabled = false;
+    suggest.textContent = "Suggest from the latest emails";
+  });
+  show();
+  return el("div", { class: "status-box" }, el("div", { class: "status-head" }, el("b", {}, "Status"), who),
+    text, el("div", { class: "status-acts" }, suggest, save, undo,
+      el("span", { class: "muted" }, "a suggestion is a draft: change it if you like, then Save")));
+}
+
 function renderParty({ party, emails, offset, page }) {
   const total = party.emails;
   const later = (title, alt) => el("details", { class: "grp" + (alt ? " alt" : "") }, el("summary", {}, title),
@@ -215,6 +386,7 @@ function renderParty({ party, emails, offset, page }) {
       el("span", { class: "muted" }, party.matches.join(", ") || "no domain or address yet"),
       el("button", { type: "button", onclick: () => { state.sub = "parties"; showTab("settings"); } }, "Edit")),
     party.notes ? el("p", { class: "muted" }, party.notes) : "",
+    statusBox(party),
     el("details", { class: "grp", open: true },
       el("summary", {}, "Emails from and to them", el("span", { class: "n" }, String(total))),
       emails.length ? emailTable(emails) : el("p", { class: "muted later" },
@@ -356,7 +528,9 @@ function todoRow(t) {
     try { await api("/api/todos/delete", { id: t.id }); } catch (err) { showError(err); }
     loadTodos();
   } }, "Remove") : null;
-  row.append(sourceCell(t), el("td", { class: "what" }, text),
+  if (t.kind === "finance") row.classList.add("finance");
+  row.append(sourceCell(t), el("td", { class: "what" }, t.kind === "finance"
+    ? el("span", { class: "money-tag", title: "A finance / billing to-do" }, "\u{1F4B5}") : null, text),
     el("td", {}, due, late ? el("div", { class: "late" }, "overdue") : null,
       t.monthly_day ? el("div", { class: "muted" }, `every month, day ${t.monthly_day}`) : null),
     el("td", { class: "acts" }, openLink(t),
@@ -397,7 +571,8 @@ async function loadTodos() {
 $("#t-new").addEventListener("submit", async (e) => {
   e.preventDefault();
   try {
-    await api("/api/todos", { text: $("#t-text").value, due: $("#t-due").value, monthly: $("#t-monthly").checked });
+    await api("/api/todos", { text: $("#t-text").value, due: $("#t-due").value, monthly: $("#t-monthly").checked,
+      kind: (e.submitter && e.submitter.dataset.kind) || "mine" });
     $("#t-new").reset();
     loadTodos();
   } catch (err) { showError(err); }
