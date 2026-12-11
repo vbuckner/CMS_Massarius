@@ -3,7 +3,7 @@
 "use strict";
 const $ = (sel) => document.querySelector(sel);
 const state = { info: null, party: null, parties: [], offset: 0, reportsOpen: false, sub: "parties", tags: [],
-  closedGroups: {} };
+  closedGroups: {}, ticked: new Set() };
 
 function el(tag, attrs = {}, ...kids) {
   const node = document.createElement(tag);
@@ -335,8 +335,27 @@ function reportsFold(party) {
   return fold;
 }
 
+// the spinner: seven small shapes turning in a rainbow ring, gently pulsing; a different shape each time it starts
+const SHAPES = ["shape-circle", "shape-box", "shape-diamond", "shape-triangle"];
+let lastShape = "";
+function spinner(box, on) {
+  if (on && box.hidden) {
+    const others = SHAPES.filter((s) => s !== lastShape);
+    lastShape = others[Math.floor(Math.random() * others.length)];
+    box.className = "rainbow-spinner " + lastShape;
+  }
+  box.hidden = !on;
+}
+function newSpinner(title) {
+  const box = el("span", { class: "rainbow-spinner", title }, el("span", { class: "spin-ring" },
+    Array.from({ length: 7 }, () => el("i"))));
+  box.hidden = true;
+  return box;
+}
+
 // the status of a company: AnythingLLM drafts it from the latest emails, you may change it; saved only on Save
 function statusBox(party) {
+  const spin = newSpinner("Asking AnythingLLM...");
   const text = el("textarea", { rows: "3", maxlength: "1000", placeholder: "No status yet: write one, or ask AnythingLLM to suggest it from the latest emails." }, party.status_text || "");
   const who = el("span", { class: "muted" });
   const save = el("button", { type: "button", hidden: true }, "Save");
@@ -363,17 +382,19 @@ function statusBox(party) {
     if (text.value.trim() && text.value !== (party.status_text || "") && !confirm("Replace what you have typed in the box with a new suggestion?")) return;
     suggest.disabled = true;
     suggest.textContent = "Asking AnythingLLM...";
+    spinner(spin, true);
     try {
       draft = (await api("/api/parties/status/suggest", { id: party.id })).text;
       text.value = draft;
       dirty();
     } catch (err) { showError(err); }
+    spinner(spin, false);
     suggest.disabled = false;
     suggest.textContent = "Suggest from the latest emails";
   });
   show();
   return el("div", { class: "status-box" }, el("div", { class: "status-head" }, el("b", {}, "Status"), who),
-    text, el("div", { class: "status-acts" }, suggest, save, undo,
+    text, el("div", { class: "status-acts" }, suggest, spin, save, undo,
       el("span", { class: "muted" }, "a suggestion is a draft: change it if you like, then Save")));
 }
 
@@ -529,22 +550,93 @@ function todoRow(t) {
     loadTodos();
   } }, "Remove") : null;
   if (t.kind === "finance") row.classList.add("finance");
-  row.append(sourceCell(t), el("td", { class: "what" }, t.kind === "finance"
+  let pick = null;
+  if (suggested) {
+    const box = el("input", { type: "checkbox", title: "Tick to add or dismiss several at once" });
+    box.checked = state.ticked.has(t.id);
+    box.addEventListener("change", () => { state.ticked[box.checked ? "add" : "delete"](t.id); drawSuggestedBar(); });
+    pick = el("td", { class: "pick" }, box);
+  }
+  const addAs = (kind, title) => addButton(kind, title, () => {
+    row.className = "saved";
+    state.ticked.delete(t.id);
+    changeTodo(t.id, { text: text.value, due: due.value, status: "open", kind });
+  });
+  row.append(...(pick ? [pick] : []), sourceCell(t), el("td", { class: "what" }, t.kind === "finance"
     ? el("span", { class: "money-tag", title: "A finance / billing to-do" }, "\u{1F4B5}") : null, text),
     el("td", {}, due, late ? el("div", { class: "late" }, "overdue") : null,
       t.monthly_day ? el("div", { class: "muted" }, `every month, day ${t.monthly_day}`) : null),
     el("td", { class: "acts" }, openLink(t),
-      suggested ? [act("Add", "open", "Put it on the list"), act("Not needed", "dismissed")]
+      suggested ? [addAs("mine", "Add to my to-dos"), addAs("finance", "Add to the finance to-dos"), act("Not needed", "dismissed")]
         : [act("Done", "done"), t.email_id ? act("Not needed", "dismissed") : remove],
       save, cancel));
   return row;
 }
 
+// a copy of the shrug / money button of the add form, doing something else
+function addButton(kind, title, onclick) {
+  const button = $(`#t-new button[data-kind=${kind}]`).cloneNode(true);
+  button.type = "button";
+  button.title = title;
+  button.setAttribute("aria-label", title);
+  button.removeAttribute("data-kind");
+  button.addEventListener("click", onclick);
+  return button;
+}
+
+const suggestedRows = () => [...document.querySelectorAll("#t-suggested tbody tr[data-id]")];
+const isTicked = (row) => row.querySelector(".pick input").checked;
+
+function tickAll(on) {
+  for (const row of suggestedRows()) {
+    row.querySelector(".pick input").checked = on;
+    state.ticked[on ? "add" : "delete"](Number(row.dataset.id));
+  }
+  drawSuggestedBar();
+}
+
+// the bar over the suggestions (only while something is ticked) and the master tick box
+function drawSuggestedBar() {
+  const rows = suggestedRows();
+  const picked = rows.filter(isTicked);
+  const all = $("#t-all");
+  if (all) {
+    all.checked = rows.length > 0 && picked.length === rows.length;
+    all.indeterminate = picked.length > 0 && picked.length < rows.length;
+  }
+  const bar = $("#t-sug-bulk");
+  bar.hidden = !picked.length;
+  if (!picked.length) return bar.replaceChildren();
+  bar.replaceChildren(el("b", {}, `${picked.length} ticked`),
+    addButton("mine", "Add the ticked ones to my to-dos", () => changeTicked({ status: "open", kind: "mine" })),
+    addButton("finance", "Add the ticked ones to the finance to-dos", () => changeTicked({ status: "open", kind: "finance" })),
+    el("button", { type: "button", onclick: () => changeTicked({ status: "dismissed" }) }, "Not needed"),
+    el("button", { type: "button", onclick: () => tickAll(false) }, "Clear"));
+}
+
+async function changeTicked(change) {
+  const rows = suggestedRows().filter(isTicked);
+  for (const button of $("#t-sug-bulk").querySelectorAll("button")) button.disabled = true;   // not twice
+  for (const row of rows) {
+    const id = Number(row.dataset.id);
+    try {
+      await api("/api/todos/change", { id, text: row.querySelector("td.what textarea").value,
+        due: row.querySelector("input[type=date]").value, ...change });
+      state.ticked.delete(id);
+      row.className = "saved";
+    } catch (err) { showError(err); }
+  }
+  await loadTodos();
+  loadInfo();
+}
+
 // keep the lines you are changing when the list is read again
 function todoTable(box, todos, empty) {
+  const all = box.id === "t-suggested" ? el("input", { type: "checkbox", id: "t-all", title: "Tick / untick all the suggestions" }) : null;
+  if (all) all.addEventListener("change", () => tickAll(all.checked));
   const dirty = new Map([...box.querySelectorAll("tr.dirty")].map((r) => [r.dataset.id, r]));
   box.replaceChildren(todos.length ? el("table", { class: "list tags-table emails-table todo-table" },
-    el("thead", {}, el("tr", {}, ["From", "To do", "By", ""].map((h) => el("th", {}, h)))),
+    el("thead", {}, el("tr", {}, all ? el("th", { class: "pick" }, all) : null, ["From", "To do", "By", ""].map((h) => el("th", {}, h)))),
     el("tbody", {}, todos.map((t) => dirty.get(String(t.id)) || todoRow(t)))) : el("p", { class: "muted" }, empty));
 }
 
@@ -561,9 +653,17 @@ function finishedTable(todos, label) {
 async function loadTodos() {
   const data = await api("/api/todos").catch((err) => { showError(err); return null; });
   if (!data) return;
-  for (const key of ["suggested", "open", "done", "dismissed"]) $(`#t-${key}-n`).textContent = String(data.counts[key]);
+  for (const key of ["suggested", "done", "dismissed"]) $(`#t-${key}-n`).textContent = String(data.counts[key]);
+  const mine = data.open.filter((t) => t.kind !== "finance");
+  const money = data.open.filter((t) => t.kind === "finance");
+  $("#t-open-n").textContent = String(mine.length);
+  $("#t-finance-n").textContent = String(money.length);
+  const waiting = new Set(data.suggested.map((t) => t.id));
+  for (const id of state.ticked) if (!waiting.has(id)) state.ticked.delete(id);
   todoTable($("#t-suggested"), data.suggested, "Nothing waiting for you.");
-  todoTable($("#t-open"), data.open, "Nothing on the list.");
+  todoTable($("#t-open"), mine, "Nothing on your list.");
+  todoTable($("#t-finance"), money, "Nothing on the finance list.");
+  drawSuggestedBar();
   $("#t-done").replaceChildren(finishedTable(data.done, "Not done"));
   $("#t-dismissed").replaceChildren(finishedTable(data.dismissed, "Put on the list"));
 }
@@ -571,8 +671,9 @@ async function loadTodos() {
 $("#t-new").addEventListener("submit", async (e) => {
   e.preventDefault();
   try {
-    await api("/api/todos", { text: $("#t-text").value, due: $("#t-due").value, monthly: $("#t-monthly").checked,
-      kind: (e.submitter && e.submitter.dataset.kind) || "mine" });
+    const kind = (e.submitter && e.submitter.dataset.kind) || "mine";
+    await api("/api/todos", { text: $("#t-text").value, due: $("#t-due").value, monthly: $("#t-monthly").checked, kind });
+    $(kind === "finance" ? "#t-fin-fold" : "#t-open-fold").open = true;       // so you see where it went
     $("#t-new").reset();
     loadTodos();
   } catch (err) { showError(err); }
@@ -588,7 +689,8 @@ async function pollFinding() {
   });
   if (!s) return;
   $("#t-find").disabled = s.running;
-  $("#t-stop").hidden = $("#t-spinner").hidden = !s.running;
+  $("#t-stop").hidden = !s.running;
+  spinner($("#t-spinner"), s.running);
   if (s.running) {
     $("#t-state").textContent = s.total ? `${s.checked} of ${s.total} asked, ${s.found} suggested` : "starting...";
   } else {
@@ -774,7 +876,7 @@ async function pollScan() {
   const run = runState(s), running = run.cls === "running";
   $("#s-status").className = "status-dot " + run.cls;
   $("#s-status").title = run.title;
-  $("#s-spinner").hidden = !running;
+  spinner($("#s-spinner"), running);
   state.stopping = running && s.stopping;
   $("#s-state").textContent = !running ? (s.last ? run.title : "") : state.stopping ? "stopping..." : "scanning...";
   const stop = $("#s-stop");

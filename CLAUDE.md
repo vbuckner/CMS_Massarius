@@ -61,6 +61,9 @@ small steps unless told otherwise, and an entry in `changelog.md` for each.
   shown as - while its pop-up is open; the bin on a tag shows on hover). v0's tags can be copied: `copy_from_v0.py tags|email-tags`.
 - Status per company: `status.py` drafts it with AnythingLLM from the last 8 emails (a draft only; the page saves it on Save,
   `status_by` llm / you).
+- To-do tab: suggestions have shrug (mine) / money (finance) buttons, tick boxes and a master box (bar only while
+  ticked); 'mine' (light green, open) and 'finance' (dark green, closed) are separate folds under one add box.
+- Spinners: `spinner(box, on)` in app.js picks one of four shapes per start (`.rainbow-spinner.shape-*`).
 - To-dos have a `kind` (mine / finance): the shrug button adds mine, the green money button adds finance. Open buttons are purple.
 - steps.md is laid out: newest requests, still open (lettered A-G), goals, targets/restrictions, done earlier. Keep that.
 - When editing a prompt or file with a script, re-check the result afterwards: a later edit in the same script once

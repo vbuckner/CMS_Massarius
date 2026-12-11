@@ -669,6 +669,18 @@ class ServerTests(Base):
         empty = self.call("/api/parties", {"name": "Nobody", "matches": ["nobody.test"]})[1]["id"]
         self.assertEqual(self.call("/api/parties/status/suggest", {"id": empty})[0], 400)           # no emails held
 
+    def test_a_suggestion_can_be_added_as_finance(self):
+        cms_db.save_emails(self.conn, [fake(1, from_email="ana@mobkoi.com")])
+        cur = self.conn.cursor()
+        cur.execute("INSERT INTO todos (email_id, text, status) SELECT id, 'Pay it', 'suggested' FROM emails LIMIT 1")
+        self.conn.commit()
+        line = self.call("/api/todos")[1]["suggested"][0]
+        self.assertEqual(line["kind"], "mine")
+        self.assertEqual(self.call("/api/todos/change", {"id": line["id"], "status": "open", "kind": "boss"})[0], 400)
+        self.assertEqual(self.call("/api/todos")[1]["counts"]["open"], 0)                  # nothing changed by that
+        self.assertEqual(self.call("/api/todos/change", {"id": line["id"], "status": "open", "kind": "finance"})[0], 200)
+        self.assertEqual([(t["text"], t["kind"]) for t in self.call("/api/todos")[1]["open"]], [("Pay it", "finance")])
+
     def test_tags_over_the_page(self):
         cms_db.save_emails(self.conn, [fake(1, from_email="ana@mobkoi.com")])
         party = self.call("/api/parties", {"name": "Mobkoi", "kind": "finance", "matches": ["mobkoi.com"]})[1]["id"]

@@ -786,7 +786,7 @@ def add_todo(conn, text, due=None, monthly=False, kind="mine"):
 
 
 def change_todo(conn, todo_id, data):
-    """data may hold text, due and status. A monthly line that is done gets next month's line; undoing takes that
+    """data may hold text, due, status and kind (mine / finance). A monthly line that is done gets next month's line; undoing takes that
     one away again (unless it was done too)."""
     cur = conn.cursor()
     cur.execute("SELECT id, text, due, status, monthly_day, next_id, done_on, email_id, kind FROM todos WHERE id = %s",
@@ -798,6 +798,10 @@ def change_todo(conn, todo_id, data):
     new = dict(row)
     if "text" in data:
         new["text"] = _line(data["text"])
+    if "kind" in data:
+        if data["kind"] not in TODO_KINDS:
+            raise ValueError("unknown kind of to-do")
+        new["kind"] = data["kind"]
     if "due" in data:
         new["due"] = _date(data["due"])
         if new["monthly_day"] and new["due"] != row["due"]:
@@ -820,9 +824,9 @@ def change_todo(conn, todo_id, data):
         if row["next_id"]:
             cur.execute("DELETE FROM todos WHERE id = %s AND status = 'open'", (row["next_id"],))
             new["next_id"] = None
-    cur.execute("UPDATE todos SET text = %s, due = %s, status = %s, monthly_day = %s, next_id = %s, done_on = %s "
-                "WHERE id = %s", (new["text"], new["due"], new["status"], new["monthly_day"], new["next_id"],
-                                  new["done_on"], row["id"]))
+    cur.execute("UPDATE todos SET text = %s, due = %s, status = %s, monthly_day = %s, next_id = %s, done_on = %s, "
+                "kind = %s WHERE id = %s", (new["text"], new["due"], new["status"], new["monthly_day"], new["next_id"],
+                                            new["done_on"], new["kind"], row["id"]))
     conn.commit()
 
 

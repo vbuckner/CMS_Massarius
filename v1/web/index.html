@@ -55,14 +55,14 @@
       <span id="t-state" class="muted"></span>
     </div>
     <p class="muted">Only emails that look like a request are read by AnythingLLM, on this PC: no reports, newsletters or
-      automatic mail. After a scan this happens by itself for the new ones. What it finds is a suggestion: <b>Add</b> it
-      (change the words first if you like) or say <b>Not needed</b>.</p>
+      automatic mail. After a scan this happens by itself for the new ones. What it finds is a suggestion: add it to your
+      to-dos (the shrug) or to finance (the money) - change the words first if you like - or say <b>Not needed</b>.</p>
 
     <details id="t-sug-fold" class="grp fold"><summary>Suggested from emails <span id="t-suggested-n" class="count"></span></summary>
+      <div id="t-sug-bulk" class="bulk" hidden></div>
       <div id="t-suggested" class="scroll"></div>
     </details>
 
-    <details id="t-open-fold" class="grp fold" open><summary>To do <span id="t-open-n" class="count"></span></summary>
       <form id="t-new" class="todo-new">
         <input id="t-text" type="text" maxlength="300" placeholder="Add your own..." autocomplete="off">
         <label>by <input id="t-due" type="date"></label>
@@ -71,7 +71,13 @@
         <button type="submit" data-kind="finance" class="money" title="Add as a finance / billing to-do" aria-label="Add as a finance to-do">
           <span class="bills" aria-hidden="true"><i>$</i><i>$</i><i>$</i></span>&#x1F4B5;</button>
       </form>
+
+    <details id="t-open-fold" class="grp fold todo-mine" open><summary>To do - mine <span id="t-open-n" class="count"></span></summary>
       <div id="t-open" class="scroll"></div>
+    </details>
+
+    <details id="t-fin-fold" class="grp fold todo-finance"><summary>To do - finance <span id="t-finance-n" class="count"></span></summary>
+      <div id="t-finance" class="scroll"></div>
     </details>
 
     <details class="ignored"><summary>Done <span id="t-done-n" class="count"></span></summary>

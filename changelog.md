@@ -2,6 +2,13 @@
 
 Newest first. One entry per version (the `version:` line in steps.md). Up to v 0.0.14: see `v0/changelog.md`.
 
+## v 1.0.5 (2026-12-11)
+- Spinner while AnythingLLM suggests a status: shapes (circle, box, diamond, triangle - a different one each time) turning
+  in a rainbow ring, gently pulsing. The Scan and to-do spinners pick a shape the same way.
+- Suggestions: 'Add' is now two buttons, the shrug (my to-dos) and the money (finance). A tick box per suggestion and a
+  master tick box; with something ticked, a bar adds them to either list or marks them Not needed.
+- 'To do' is two folds: 'mine' (light green, open) and 'finance' (dark green, closed). The add box sits above both.
+
 ## v 1.0.4 (2026-12-09)
 - Ask: the buttons are in sections - Clients (with publishers), SSPs, Finance, Others - each A to Z and each folds
   away. New company type 'finance'.

@@ -187,6 +187,8 @@ fieldset label { display: block; margin: 2px 0; }
 }
 .rainbow-spinner.shape-box i { border-radius: 1px; --turn: calc(0deg - var(--a)); }            /* kept square to the ring */
 .rainbow-spinner.shape-diamond i { border-radius: 1px; --turn: calc(45deg - var(--a)); width: 5px; height: 5px; left: 8.5px; top: 8.5px; }
+.rainbow-spinner.shape-triangle i { border-radius: 0; clip-path: polygon(50% 0, 100% 100%, 0 100%); --turn: calc(0deg - var(--a));
+  width: 8px; height: 8px; left: 7px; top: 7px; }
 .rainbow-spinner i:nth-child(1) { --a: 0deg;   animation-delay: 0s; }
 .rainbow-spinner i:nth-child(2) { --a: 51deg;  animation-delay: -.3s; }
 .rainbow-spinner i:nth-child(3) { --a: 103deg; animation-delay: -.6s; }
@@ -336,15 +338,15 @@ a.open:hover { filter: brightness(1.05); }
 a.open:active { transform: translateY(1px); }
 
 /* to-dos: the shrug is for mine, the money for finance / billing (green, with notes floating down while you point at it) */
-.todo-new button.shrug, .todo-new button.money { font-size: 18px; line-height: 1; padding: 3px 10px; }
-.todo-new button.money { position: relative; overflow: hidden; color: #14532d; border-color: #2e9d5b;
+button.shrug, button.money { font-size: 18px; line-height: 1; padding: 3px 10px; }
+button.money { position: relative; overflow: hidden; color: #14532d; border-color: #2e9d5b;
   background: linear-gradient(#d9f7e4, #8fe0ad); }
 .bills { position: absolute; inset: 0; pointer-events: none; }
 .bills i { position: absolute; top: -14px; font: 700 11px/1 system-ui, sans-serif; color: #15803d; opacity: 0; }
 .bills i:nth-child(1) { left: 14%; } .bills i:nth-child(2) { left: 46%; } .bills i:nth-child(3) { left: 74%; }
-.todo-new button.money:hover .bills i, .todo-new button.money:focus-visible .bills i { animation: bill-fall 1.1s linear infinite; }
-.todo-new button.money:hover .bills i:nth-child(2) { animation-delay: .35s; }
-.todo-new button.money:hover .bills i:nth-child(3) { animation-delay: .7s; }
+button.money:hover .bills i, button.money:focus-visible .bills i { animation: bill-fall 1.1s linear infinite; }
+button.money:hover .bills i:nth-child(2) { animation-delay: .35s; }
+button.money:hover .bills i:nth-child(3) { animation-delay: .7s; }
 @keyframes bill-fall { 0% { transform: translateY(0) rotate(-15deg); opacity: 0; } 15% { opacity: 1; }
   100% { transform: translateY(46px) rotate(20deg); opacity: 0; } }
 @media (prefers-reduced-motion: reduce) { .bills { display: none; } }
@@ -363,6 +365,21 @@ tr.finance > td:first-child { box-shadow: inset 3px 0 0 #2e9d5b; }
 .tag-chip:not(:hover) { padding-right: 7px; }
 .tag-chip:hover { padding-right: 3px; }
 .tag-bin:hover { color: var(--error); }
+
+/* to-dos: mine on light green, finance on dark green */
+:root { --mine-bg: #dcf5e3; --fin-bg: #14532d; }
+:root[data-theme="dark"] { --mine-bg: #22432f; --fin-bg: #0b2e1a; }
+@media (prefers-color-scheme: dark) { :root[data-theme="auto"] { --mine-bg: #22432f; --fin-bg: #0b2e1a; } }
+.grp.todo-mine { background: var(--mine-bg); }
+.grp.todo-finance { background: var(--fin-bg); }
+.grp.todo-finance > summary { color: #fff; }
+.grp.todo-finance > summary .count { background: #d1fae5; color: #14532d; }
+.grp.todo-finance > div > p { color: #d1fae5; padding: 0 10px; }
+.grp.todo-mine > div > p { padding: 0 10px; }
+.grp.todo-mine table, .grp.todo-finance table { background: var(--panel); }
+.todo-table .pick { width: 22px; padding-right: 0; }
+#t-sug-bulk { margin: 0 10px 6px; }
+.todo-new { margin-top: 10px; }
 
 /* the status of a company */
 .status-box { margin: 8px 0 12px; padding: 10px 12px; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; }

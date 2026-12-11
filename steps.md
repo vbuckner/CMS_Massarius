@@ -22,14 +22,42 @@ restrictions
       python server.py
       (page: http://127.0.0.1:8770)
 
-version: v 1.0.4
+version: v 1.0.5
 
 How this file is laid out: newest requests first, then what is still open (grouped by subject), then the goals,
 then what was done earlier (older at the bottom).
 
 ==================================================================================================================
-1. NEWEST REQUESTS (v 1.0.4)
+1. NEWEST REQUESTS (newest first)
 ==================================================================================================================
+
+v 1.0.5
+
+- ✓ ask
+  - ✓ when suggesting via llm -> once clicked show a spining shape, random each time its ran, spinning in a colourful circle, mild pulsing
+    - note: next to 'Suggest from the latest emails'. Small shapes (circles, boxes, diamonds or triangles, never the
+      same twice running) turn in a rainbow ring and gently pulse. The Scan and 'Look for to-dos' spinners do the same now.
+
+- ✓ to-do
+  - ✓ suggested
+    - ✓ add
+      - ✓ currently adds to my todo. I could do with the add to my todo (human shrug icon button) and add to finance todo (money icon you used lower on the form)
+      - ✓ master checkbox for suggested, to untick/tick all in suggested
+      - ✓ check boxes to tick/untick those in suggested
+      - note: 'Add' is replaced by the shrug (mine) and the money (finance). With something ticked a bar appears with
+        the same two buttons, 'Not needed' and 'Clear', for all the ticked ones at once.
+  - ✓ todo (mine)
+    - ✓ collapsable
+      - ✓ default open
+      - ✓ light green background
+  - ✓ todo finance
+    - ✓ collaspable
+    - ✓ default collapsed
+    - ✓ dark green background
+    - note: the box for your own lines now sits above both lists. Adding your own finance line opens the finance list,
+      so you see where it went; adding from the suggestions leaves it closed (its number goes up).
+
+v 1.0.4
 
 - ✓ to-do tab: finance / billing
   - ✓ change the 'add todo' to a person icon shrugging (for mine)
