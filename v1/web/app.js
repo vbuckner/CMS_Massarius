@@ -3,7 +3,7 @@
 "use strict";
 const $ = (sel) => document.querySelector(sel);
 const state = { info: null, party: null, parties: [], offset: 0, reportsOpen: false, sub: "parties", tags: [],
-  closedGroups: {}, ticked: new Set() };
+  closedGroups: {}, ticked: new Set(), publishers: [], sitesOpen: false, problemsClosed: false };
 
 function el(tag, attrs = {}, ...kids) {
   const node = document.createElement(tag);
@@ -243,7 +243,15 @@ function tagCell(e) {
   return cell;
 }
 
-function emailTable(emails) {
+// the addresses that put an email on a company's list, e.g. "to: ana@mobkoi.com"
+function viaNote(e) {
+  const via = e.via || [];
+  if (!via.length) return null;
+  return el("div", { class: "also", title: "These addresses on the email are why it is on this list" },
+    "via " + via.slice(0, 2).map((v) => `${v.role}: ${v.address}`).join(", ") + (via.length > 2 ? ` +${via.length - 2}` : ""));
+}
+
+function emailTable(emails, opts = {}) {
   const cells = new Map();                       // email id -> its tag cell, to draw again after tagging many at once
   const boxes = [];
   const all = el("input", { type: "checkbox", title: "Select / deselect every email in this list" });
@@ -288,13 +296,15 @@ function emailTable(emails) {
     const row = el("tr", { class: "clickable", title: "Show the text" },
       pickCell,
       el("td", { class: "when" }, short(e.received_at)),
-      el("td", {}, el("span", { class: "dir " + (e.direction === "from them" ? "in" : "out") }, e.direction)),
+      el("td", {}, el("span", { class: "dir " + (e.direction === "from them" ? "in" : "out") }, e.direction), viaNote(e)),
       el("td", { title: e.from_email || "" }, e.from_name || e.from_email || ""),
       el("td", {}, e.subject || "(no subject)", e.attachment_count ? el("span", { class: "muted" }, ` (${e.attachment_count} attached)`) : null),
       tags,
       el("td", { class: "acct" }, e.account, e.also_in ? el("div", { class: "also" }, "also in: " + e.also_in) : null),
       el("td", {}, e.can_open ? el("a", { class: "open", href: "/open/" + e.id, target: "_blank", rel: "noopener",
-        title: "Open in Outlook (Outlook marks it as read)", onclick: (ev) => ev.stopPropagation() }, "Open") : null));
+        title: "Open in Outlook (Outlook marks it as read)", onclick: (ev) => ev.stopPropagation() }, "Open") : null,
+      opts.party ? el("button", { type: "button", class: "small", title: "Take this email off this company's list (it stays held; you can put it back)",
+        onclick: (ev) => { ev.stopPropagation(); setExcluded(opts.party, e.id, true); } }, "Not theirs") : null));
     row.addEventListener("click", () => togglePreview(row, e.id));
     return row;
   });
@@ -303,6 +313,35 @@ function emailTable(emails) {
     el("thead", {}, el("tr", {}, el("th", { class: "pick" }, all),
       ["Date", "", "From", "Subject", "Tags", "Mailbox", ""].map((h) => el("th", {}, h)))),
     el("tbody", {}, rows))));
+}
+
+async function setExcluded(party, emailId, exclude) {
+  try {
+    await api("/api/parties/exclude", { party: party.id, email_id: emailId, exclude });
+    showParty(party.id, state.offset);
+    loadInfo();
+    ask();
+  } catch (err) { showError(err); }
+}
+
+// the emails you said are not theirs: only loaded when you open the fold
+function excludedFold(party) {
+  const box = el("div", {}, el("p", { class: "muted later" }, "Loading..."));
+  const fold = el("details", { class: "grp alt" }, el("summary", {}, "Taken off this list", el("span", { class: "n" }, String(party.excluded))), box);
+  let loaded = false;
+  fold.addEventListener("toggle", async () => {
+    if (!fold.open || loaded) return;
+    loaded = true;
+    try {
+      const data = await api(`/api/parties/${party.id}?excluded=1`);
+      box.replaceChildren(el("div", { class: "scroll" }, el("table", { class: "list" }, el("tbody", {}, data.emails.map((e) => el("tr", {},
+        el("td", { class: "when" }, short(e.received_at)), el("td", {}, e.from_name || e.from_email || ""),
+        el("td", {}, e.subject || "(no subject)"),
+        el("td", { class: "acts" }, e.can_open ? el("a", { class: "open", href: "/open/" + e.id, target: "_blank", rel: "noopener" }, "Open") : null,
+          el("button", { type: "button", onclick: () => setExcluded(party, e.id, false) }, "Put back"))))))));
+    } catch (err) { loaded = false; box.replaceChildren(notLoaded(err)); }
+  });
+  return fold;
 }
 
 function pagerFor(total, shown, offset, page, go) {
@@ -318,7 +357,7 @@ function reportsFold(party) {
   const load = async (offset) => {
     try {
       const data = await api(`/api/parties/${party.id}?reports=1&offset=${offset}`);
-      box.replaceChildren(data.emails.length ? emailTable(data.emails) : el("p", { class: "muted later" },
+      box.replaceChildren(data.emails.length ? emailTable(data.emails, { party }) : el("p", { class: "muted later" },
         "No reports. Which emails are reports is set on the Reports tab."),
       pagerFor(party.reports || 0, data.emails.length, offset, data.page, load) || "");
     } catch (err) { box.replaceChildren(notLoaded(err)); }
@@ -398,6 +437,130 @@ function statusBox(party) {
       el("span", { class: "muted" }, "a suggestion is a draft: change it if you like, then Save")));
 }
 
+// ------------------------------------------------ a client's sites (read from the billing lists)
+const CLIENT_KINDS = ["client", "publisher"];
+
+function sitesFold(party) {
+  const box = el("div", {}, el("p", { class: "muted later" }, "Loading..."));
+  const n = el("span", { class: "n" }, "");
+  const facts = el("span", { class: "muted latest" });
+  const toCog = (label) => el("button", { type: "button", onclick: () => { state.sub = "parties"; showTab("settings"); } }, label);
+  api("/api/sites?party=" + party.id).then((d) => {
+    if (d.error) return box.replaceChildren(el("p", { class: "error later" }, d.error));
+    if (!d.publisher) {
+      facts.textContent = "not linked to a publisher";
+      const why = { none: "You set this one to have no publisher.", gone: "The publisher picked for this one is no longer in the billing lists." };
+      return box.replaceChildren(el("p", { class: "muted later" }, why[d.how] || "No publisher in the billing lists has this name."),
+        el("p", { class: "later" }, toCog("Pick the publisher")));
+    }
+    n.textContent = String(d.live);
+    facts.textContent = `${d.live} live, ${d.ended} ended` + (d.later ? `, ${d.later} not started` : "");
+    const label = { live: "live", ended: "ended", later: "not started" };
+    box.replaceChildren(
+      el("p", { class: "muted later" }, `Publisher in the billing lists: ${d.publisher.name} (${d.how === "name" ? "same name" : "picked by you"}). `, toCog("Change")),
+      d.sites.length ? el("div", { class: "scroll" }, el("table", { class: "list sites-table" },
+        el("thead", {}, el("tr", {}, ["Site", "Country", "Sub publisher", "", "Since", "Ended"].map((h) => el("th", {}, h)))),
+        el("tbody", {}, d.sites.map((s) => el("tr", {},
+          el("td", {}, s.name), el("td", {}, s.country), el("td", {}, s.sub_publisher),
+          el("td", {}, el("span", { class: "dir " + (s.state === "live" ? "in" : "out") }, label[s.state])),
+          el("td", { class: "when" }, s.since || ""), el("td", { class: "when" }, s.ended || ""))))))
+        : el("p", { class: "muted later" }, "No sites are linked to this publisher."));
+  }).catch((err) => box.replaceChildren(notLoaded(err)));
+  const fold = el("details", { class: "grp alt" }, el("summary", {}, "Sites", n, facts), box);
+  fold.open = state.sitesOpen;
+  fold.addEventListener("toggle", () => { state.sitesOpen = fold.open; });
+  return fold;
+}
+
+// ------------------------------------------------ problems, read from the email conversations by AnythingLLM
+function problemRow(p, changed) {
+  const row = el("tr", { class: "saved" + (p.state === "closed" ? " closed" : ""), "data-id": p.id });
+  const text = el("textarea", { maxlength: "300", rows: "2" }, p.text);
+  const is = el("select", { title: "Open or closed" }, el("option", { value: "open" }, "open"), el("option", { value: "closed" }, "closed"));
+  is.value = p.state;
+  const save = el("button", { type: "button", hidden: true }, "Save");
+  const cancel = el("button", { type: "button", hidden: true }, "Cancel");
+  const send = async (change) => {
+    try {
+      await api("/api/problems/change", { id: p.id, ...change });
+      row.className = "saved";
+      changed();
+    } catch (err) { showError(err); is.value = p.state; }
+  };
+  text.addEventListener("input", () => { row.className = "dirty"; save.hidden = cancel.hidden = false; });
+  is.addEventListener("change", () => send({ state: is.value, text: text.value }));
+  save.addEventListener("click", () => send({ text: text.value }));
+  cancel.addEventListener("click", () => row.replaceWith(problemRow(p, changed)));
+  const when = el("td", { class: "when source", title: p.email_id ? "Show the latest email" : "" }, (p.last_on || "").slice(0, 10));
+  if (p.email_id) when.addEventListener("click", () => togglePreview(row, p.email_id));
+  row.append(el("td", {}, is),
+    el("td", { class: "what" }, text,
+      p.note ? el("div", { class: "muted" }, p.note) : null,
+      p.by_whom === "you" ? el("div", { class: "muted" }, "changed by you") : null,
+      p.news ? el("span", { class: "dir out" }, "newer email since you changed it") : null),
+    when,
+    el("td", { class: "acts" },
+      p.can_open ? el("a", { class: "open", href: "/open/" + p.email_id, target: "_blank", rel: "noopener",
+        title: "Open the latest email in Outlook (Outlook marks it as read)" }, "Open") : null,
+      save, cancel,
+      el("button", { type: "button", title: "Take it off the list; it will not come back", onclick: () => send({ state: "removed" }) }, "Not a problem")));
+  return row;
+}
+
+function problemsBox(party) {
+  const n = el("span", { class: "n" }, "");
+  const facts = el("span", { class: "muted latest" });
+  const spin = newSpinner("Asking AnythingLLM...");
+  const find = el("button", { type: "button", class: "primary", disabled: true }, "Find problems in the emails");
+  const stop = el("button", { type: "button", hidden: true }, "Stop");
+  const note = el("span", { class: "muted" });
+  const list = el("div", {}, el("p", { class: "muted later" }, "Loading..."));
+  const fold = el("details", { class: "grp" }, el("summary", {}, "Problems", n, facts),
+    el("div", { class: "problem-acts" }, find, stop, spin, note), list);
+  fold.open = !state.problemsClosed;
+  fold.addEventListener("toggle", () => { state.problemsClosed = !fold.open; });
+  let timer = null, seen = null;
+  const draw = (data) => {
+    n.textContent = String(data.open);
+    facts.textContent = `${data.open} open, ${data.closed} closed, ${data.recent} with email in the last ${data.days} days`;
+    find.disabled = data.running || data.busy || !data.waiting;
+    stop.hidden = !data.running;
+    spinner(spin, data.running);
+    const seconds = data.waiting * 13;
+    const took = seconds < 90 ? `${seconds} seconds` : `${Math.round(seconds / 60)} minutes`;
+    note.textContent = data.running ? (data.total ? `${data.checked} of ${data.total} conversations read, ${data.found} with a problem` : "starting...")
+      : data.busy ? "busy with another company: wait for that one"
+      : (data.message ? data.message + ". " : "") + (data.waiting ? `${data.waiting} conversation(s) to read, up to about ${took}.` : "Every conversation has been read.");
+    const rows = JSON.stringify(data.problems);
+    if (rows === seen) return;                       // do not redraw what you may be typing in
+    seen = rows;
+    const dirty = new Map([...list.querySelectorAll("tr.dirty")].map((r) => [r.dataset.id, r]));
+    list.replaceChildren(data.problems.length ? el("div", { class: "scroll" }, el("table", { class: "list tags-table problem-table" },
+      el("thead", {}, el("tr", {}, ["", "Problem", "Latest email", ""].map((h) => el("th", {}, h)))),
+      el("tbody", {}, data.problems.map((p) => dirty.get(String(p.id)) || problemRow(p, load)))))
+      : el("p", { class: "muted later" }, data.waiting ? "Not looked at yet." : "No problems found."));
+  };
+  const load = async () => {
+    clearTimeout(timer);
+    let data;
+    try { data = await api("/api/problems?party=" + party.id); }
+    catch (err) { return list.replaceChildren(notLoaded(err)); }
+    draw(data);
+    if (data.running || data.busy) timer = setTimeout(() => { if (fold.isConnected) load(); }, data.running ? 2000 : 5000);
+  };
+  find.addEventListener("click", async () => {
+    find.disabled = true;
+    try { await api("/api/problems/find", { party: party.id }); } catch (err) { showError(err); }
+    load();
+  });
+  stop.addEventListener("click", async () => {
+    try { await api("/api/problems/stop", {}); note.textContent = "stopping after this conversation..."; }
+    catch (err) { showError(err); }
+  });
+  load();
+  return fold;
+}
+
 function renderParty({ party, emails, offset, page }) {
   const total = party.emails;
   const later = (title, alt) => el("details", { class: "grp" + (alt ? " alt" : "") }, el("summary", {}, title),
@@ -408,15 +571,42 @@ function renderParty({ party, emails, offset, page }) {
       el("button", { type: "button", onclick: () => { state.sub = "parties"; showTab("settings"); } }, "Edit")),
     party.notes ? el("p", { class: "muted" }, party.notes) : "",
     statusBox(party),
+    CLIENT_KINDS.includes(party.kind) ? sitesFold(party) : "",
+    problemsBox(party),
     el("details", { class: "grp", open: true },
       el("summary", {}, "Emails from and to them", el("span", { class: "n" }, String(total))),
-      emails.length ? emailTable(emails) : el("p", { class: "muted later" },
+      emails.length ? emailTable(emails, { party }) : el("p", { class: "muted later" },
         party.reports ? "Only reports are held with these addresses." : "No emails held with these addresses."),
       pagerFor(total, emails.length, offset, page, (to) => showParty(party.id, to))),
     reportsFold(party),
+    party.excluded ? excludedFold(party) : "",
     todoFold(party),
     later("ETL status and revenue (BigQuery)", false),
     later("Monthly billing files", true));
+}
+
+// the text of an email: when it is not English, the English comes first and the original folds away under it
+function translationBlock(e) {
+  const original = el("div", { class: "body" }, e.body || "");
+  const holder = el("div", { class: "translated" });
+  const fold = (open) => el("details", { class: "original", open }, el("summary", {}, "Original text"), original);
+  const show = (t) => holder.replaceChildren(el("div", { class: "translation" },
+    el("div", { class: "muted" }, "English, translated by AnythingLLM on this PC" + (t.cut ? " (only the first part of a long email)" : "")),
+    el("div", { class: "body" }, t.text)), fold(false));
+  const button = () => el("button", { type: "button", class: "small", onclick: run }, "Translate to English");
+  async function run() {
+    const spin = newSpinner("Translating...");
+    holder.replaceChildren(el("div", { class: "translate-wait" }, spin,
+      el("span", { class: "muted" }, "Translating to English with AnythingLLM on this PC, about half a minute...")), fold(true));
+    spinner(spin, true);
+    try { show(await api("/api/translate", { email_id: e.id })); }
+    catch (err) { showError(err); holder.replaceChildren(button(), original); }
+  }
+  if (e.translation) show(e.translation);
+  else if (e.language === "en") holder.replaceChildren(original);
+  else if (e.language) run();                         // nl, de, fr
+  else holder.replaceChildren(button(), original);   // too short to tell
+  return holder;
 }
 
 async function togglePreview(row, id) {
@@ -437,7 +627,7 @@ async function togglePreview(row, id) {
         line("Cc", e.cc_recipients), line("Sent", short(e.sent_on)), line("Folder", e.folder),
         line("Attached", e.attachment_names)),
       e.files.length ? el("div", {}, "Saved files:", e.files.map((f) => el("div", { class: "saved-file" }, f.saved_path))) : "",
-      el("div", { class: "body" }, e.body || ""));
+      translationBlock(e));
   } catch (err) { cell.replaceChildren(notLoaded(err)); }
 }
 
@@ -775,15 +965,19 @@ function partyRow(p) {
   const kind = kindSelect(p.kind || "client");
   const matches = el("textarea", {}, (p.matches || []).join("\n"));
   const notes = el("textarea", {}, p.notes || "");
+  const publisher = publisherSelect(p);
+  publisher.hidden = !CLIENT_KINDS.includes(kind.value);
+  kind.addEventListener("change", () => { publisher.hidden = !CLIENT_KINDS.includes(kind.value); });
   const dirty = () => { row.className = "dirty"; cancel.hidden = false; };
-  for (const input of [name, kind, matches, notes]) input.addEventListener("input", dirty);
+  for (const input of [name, kind, matches, notes, publisher]) input.addEventListener("input", dirty);
   const save = el("button", { type: "button" }, "Save");
   const cancel = el("button", { type: "button", hidden: !!p.id }, "Cancel");
   const remove = p.id ? el("button", { type: "button" }, "Remove") : null;
   save.addEventListener("click", async () => {
     try {
       await api("/api/parties", { id: p.id, name: name.value, kind: kind.value, notes: notes.value,
-        matches: matches.value.split(/[\n,;]+/) });
+        matches: matches.value.split(/[\n,;]+/),
+        ...(state.publishers.length ? { publisher_id: publisher.value === "" ? null : Number(publisher.value) } : {}) });
       row.className = "saved";
       if (!p.id) row.remove();
       loadParties(); loadDomains(); loadInfo();
@@ -795,12 +989,32 @@ function partyRow(p) {
     try { await api("/api/parties/delete", { id: p.id }); row.remove(); loadParties(); loadDomains(); loadInfo(); }
     catch (err) { showError(err); }
   });
-  row.append(el("td", {}, name), el("td", {}, kind), el("td", {}, matches), el("td", {}, notes),
+  row.append(el("td", {}, name), el("td", {}, kind), el("td", {}, matches), el("td", {}, notes), el("td", {}, publisher),
     el("td", {}, p.id ? String(p.emails) : ""), el("td", {}, save, cancel, remove));
   return row;
 }
 
+const plain = (name) => String(name || "").toLowerCase().replace(/[^a-z0-9]/g, "");
+
+// "" = the one with the same name, "0" = none, else the publisher picked
+function publisherSelect(p) {
+  const same = state.publishers.filter((x) => plain(x.name) === plain(p.name));
+  const select = el("select", { class: "publisher", title: "The publisher in the billing lists, for the list of sites" },
+    el("option", { value: "" }, same.length === 1 ? "same name: " + same[0].name : "by name: none found"),
+    el("option", { value: "0" }, "none"),
+    state.publishers.map((x) => el("option", { value: String(x.id) }, x.name)));
+  const have = p.publisher_id === null || p.publisher_id === undefined ? "" : String(p.publisher_id);
+  if (have && !state.publishers.some((x) => String(x.id) === have) && have !== "0") {
+    select.append(el("option", { value: have }, "no longer in the lists"));
+  }
+  select.value = have;
+  return select;
+}
+
 async function loadParties() {
+  if (!state.publishers.length) {
+    state.publishers = (await api("/api/publishers").catch(() => null))?.publishers || [];
+  }
   const parties = await api("/api/parties").catch((err) => { showError(err); return null; });
   if (!parties) return;
   const body = $("#p-rows");
@@ -882,7 +1096,7 @@ async function pollScan() {
   const stop = $("#s-stop");
   stop.hidden = !running;
   stop.textContent = state.stopping ? "Stop now" : "Stop";
-  $("#s-run").disabled = $("#s-clear").disabled = s.running;
+  $("#s-run").disabled = $("#s-clear").disabled = $("#s-map").disabled = s.running;
   if (!running && state.wasRunning) loadInfo();
   state.wasRunning = running;
   pollTimer = setTimeout(pollScan, running ? 1500 : 15000);
@@ -890,6 +1104,29 @@ async function pollScan() {
 $("#s-run").addEventListener("click", async () => {
   const mailboxes = [...document.querySelectorAll("#s-boxes input:checked")].map((i) => i.value);
   try { await api("/api/scan", { mailboxes, days: Number($("#s-days").value) }); pollScan(); } catch (err) { showError(err); }
+});
+// re-check the mapping: which company each held email belongs to, worked out again from the addresses
+$("#s-map").addEventListener("click", async (e) => {
+  const button = e.currentTarget, box = $("#s-mapping");
+  button.disabled = true;
+  try {
+    const r = await api("/api/mapping/check", {});
+    const n = (x) => x.toLocaleString();
+    const lines = [el("div", {}, `${n(r.emails)} emails held: ${n(r.on_a_list)} on a company's list (${n(r.on_several)} on more than one), `
+      + `${n(r.on_no_list)} on none. ${r.taken_off ? n(r.taken_off) + " taken off a list by you. " : ""}${r.companies} companies.`)];
+    if (!r.previous) lines.push(el("div", { class: "muted" }, "First check: next time this says what changed since now."));
+    else if (!r.changed.length) lines.push(el("div", { class: "muted" }, `Nothing changed since the last check (${r.previous_on}).`));
+    else {
+      lines.push(el("div", { class: "muted" }, `Changed since the last check (${r.previous_on}):`));
+      lines.push(el("ul", {}, r.changed.map((c) => el("li", {}, `${c.name}: ${c.before === null ? "new" : n(c.before)} \u2192 ${c.after === null ? "removed" : n(c.after)}`))));
+    }
+    box.replaceChildren(...lines);
+    box.hidden = false;
+    loadInfo();
+    loadParties();
+    state.party ? showParty(state.party, state.offset) : ask();
+  } catch (err) { showError(err); }
+  button.disabled = false;
 });
 $("#s-stop").addEventListener("click", async (e) => {
   const force = !!state.stopping;

@@ -16,5 +16,7 @@
   "todoDays": 7,
   "todoAfterScan": true,
   "ticketSenders": ["azuredevops@microsoft.com", "zendesk.com"],
-  "alwaysAsk": ["bert", "stefania"]
+  "alwaysAsk": ["bert", "stefania"],
+  "centralDatabase": "central_db",
+  "problemDays": 60
 }

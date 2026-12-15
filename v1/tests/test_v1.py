@@ -13,24 +13,29 @@ import time
 import unittest
 import urllib.error
 import urllib.request
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from http.server import ThreadingHTTPServer
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+import client_sites  # noqa: E402
 import cms_db  # noqa: E402
 import copy_from_v0  # noqa: E402
 import outlook_reader  # noqa: E402
+import problems  # noqa: E402
 import scan  # noqa: E402
 import server  # noqa: E402
 import todo  # noqa: E402
+import translate  # noqa: E402
 
 TEST_DB = "cms_v1_test"
 SOURCE_DB = "cms_v1_source_test"
+CENTRAL_DB = "cms_v1_central_test"          # made-up billing lists: the tests never read the real central_db
 OURS = ["massarius.com"]
 READ_SETTINGS = cms_db.read_settings
 SETTINGS = dict(READ_SETTINGS(), database=TEST_DB, saveAttachments=False, ourDomains=OURS, todoAfterScan=False,
+                centralDatabase=CENTRAL_DB, problemDays=60,
                 mailboxes=["vincent@massarius.com", "Test | Billing"])      # no real AnythingLLM in the tests
 
 
@@ -48,7 +53,7 @@ def empty_tables(conn):
     cms_db.ensure_tables(conn)
     cur = conn.cursor()
     for table in ("party_matches", "parties", "ignored_domains", "report_rules", "runs", "todos", "tags",
-                  "emails"):                                                          # emails takes its rows along
+                  "mapping_check", "emails"):                                                          # emails takes its rows along
         cur.execute(f"DELETE FROM {table}")
     conn.commit()
 
@@ -669,6 +674,72 @@ class ServerTests(Base):
         empty = self.call("/api/parties", {"name": "Nobody", "matches": ["nobody.test"]})[1]["id"]
         self.assertEqual(self.call("/api/parties/status/suggest", {"id": empty})[0], 400)           # no emails held
 
+    def test_problems_and_sites_over_the_page(self):
+        cms_db.save_emails(self.conn, [talk(1, "A", 2, body="The stats are missing.")])
+        party = self.call("/api/parties", {"name": "Big Shop", "kind": "client", "matches": ["mobkoi.com"]})[1]["id"]
+        make_central(self.conn)
+        real, todo.LocalLLM = todo.LocalLLM, ProblemLLM
+        try:
+            self.assertEqual(self.call(f"/api/problems?party={party}")[1]["waiting"], 1)
+            self.assertEqual(self.call("/api/problems/find", {"party": party})[0], 200)
+            for _ in range(100):
+                state = self.call(f"/api/problems?party={party}")[1]
+                if not state["running"]:
+                    break
+                time.sleep(0.05)
+            self.assertEqual((state["open"], state["checked"], state["found"]), (1, 1, 1))
+            one = state["problems"][0]["id"]
+            self.assertEqual(self.call("/api/problems/change", {"id": one, "state": "closed"})[0], 200)
+            self.assertEqual(self.call(f"/api/problems?party={party}")[1]["closed"], 1)
+            self.assertEqual(self.call("/api/problems/change", {"id": one, "state": "?"})[0], 400)
+            self.assertEqual(self.call("/api/problems?party=0")[0], 400)
+            self.assertEqual(self.call("/api/problems/stop", {})[1], {"asked": False})
+            names = [p["name"] for p in self.call("/api/publishers")[1]["publishers"]]
+            self.assertEqual(names, ["Big Shop", "Other Media"])
+            self.assertEqual(self.call(f"/api/sites?party={party}")[1]["publisher"]["name"], "Big Shop")
+            self.call("/api/parties", {"id": party, "name": "Big Shop", "kind": "client", "matches": ["mobkoi.com"],
+                                       "publisher_id": 0})
+            self.assertEqual(self.call(f"/api/sites?party={party}")[1]["how"], "none")
+        finally:
+            todo.LocalLLM = real
+            drop_central(self.conn)
+
+    def test_mapping_check_over_the_page(self):
+        cms_db.save_emails(self.conn, [fake(1, from_email="ana@mobkoi.com")])
+        self.call("/api/parties", {"name": "Mobkoi", "matches": ["mobkoi.com"]})
+        status_, got = self.call("/api/mapping/check", {})
+        self.assertEqual((status_, got["on_a_list"], got["companies"]), (200, 1, 1))
+
+    def test_translating_and_not_theirs_over_the_page(self):
+        row = fake(1, from_email="ana@mobkoi.com")
+        row["body"] = DUTCH
+        cms_db.save_emails(self.conn, [row, fake(2, from_email="ana@mobkoi.com")])
+        party = self.call("/api/parties", {"name": "Mobkoi", "matches": ["mobkoi.com"]})[1]["id"]
+        emails = self.call(f"/api/parties/{party}")[1]["emails"]
+        self.assertEqual(emails[0]["via"], [{"role": "from", "address": "ana@mobkoi.com"}])
+        dutch = next(e for e in emails if e["id"] == self.count("SELECT id FROM emails WHERE body <> 'made-up text'"))
+        one = self.call(f"/api/emails/{dutch['id']}")[1]
+        self.assertEqual((one["language"], one["translation"]), ("nl", None))
+        llm = FakeTranslator()
+        real, todo.LocalLLM = todo.LocalLLM, lambda _settings: llm
+        try:
+            status_, got = self.call("/api/translate", {"email_id": dutch["id"]})
+            self.assertEqual((status_, got["text"][:3], got["language"]), (200, "EN:", "nl"))
+            self.call("/api/translate", {"email_id": dutch["id"]})
+            self.assertEqual(len(llm.asked), 1)
+            self.assertEqual(self.call(f"/api/emails/{dutch['id']}")[1]["translation"]["text"], got["text"])
+            self.assertEqual(self.call("/api/translate", {"email_id": 0})[0], 400)
+            self.assertEqual(self.call("/api/translate", {})[0], 400)
+        finally:
+            todo.LocalLLM = real
+        self.assertEqual(self.call("/api/parties/exclude", {"party": party, "email_id": dutch["id"]})[0], 200)
+        self.assertEqual(len(self.call(f"/api/parties/{party}")[1]["emails"]), 1)
+        self.assertEqual(self.call(f"/api/parties/{party}")[1]["party"]["excluded"], 1)
+        self.assertEqual(len(self.call(f"/api/parties/{party}?excluded=1")[1]["emails"]), 1)
+        self.assertEqual(self.call("/api/parties/exclude", {"party": party, "email_id": dutch["id"], "exclude": False})[0], 200)
+        self.assertEqual(len(self.call(f"/api/parties/{party}")[1]["emails"]), 2)
+        self.assertEqual(self.call("/api/parties/exclude", {"party": 0, "email_id": dutch["id"]})[0], 400)
+
     def test_a_suggestion_can_be_added_as_finance(self):
         cms_db.save_emails(self.conn, [fake(1, from_email="ana@mobkoi.com")])
         cur = self.conn.cursor()
@@ -737,6 +808,339 @@ class ServerTests(Base):
         self.assertIn(b"CRM Massarius", self.call("/")[1])
         self.assertEqual(self.call("/api/scan", {"mailboxes": ["not one of them"]})[0], 400)
         self.assertEqual(self.call("/api/scan", {"mailboxes": []})[0], 400)
+
+
+def make_central(conn):
+    """Made-up billing lists: publisher 1 'Big Shop' with a live, an ended, a future and a never-connected site."""
+    cur = conn.cursor()
+    cur.execute(f"DROP DATABASE IF EXISTS `{CENTRAL_DB}`")
+    cur.execute(f"CREATE DATABASE `{CENTRAL_DB}` DEFAULT CHARACTER SET utf8mb4")
+    db = f"`{CENTRAL_DB}`."
+    for sql in ("lu_publishers (publisher_id INT, publisher VARCHAR(100))",
+                "lu_subpublishers (subpublisher_id INT, subpublisher VARCHAR(100))",
+                "lu_sites (site_id INT, site_name VARCHAR(100), country VARCHAR(10))",
+                "lu_subpub_to_pub (publisher_id INT, subpublisher_id INT, start_date DATE, end_date DATE)",
+                "lu_site_to_subpub (subpublisher_id INT, site_id INT, start_date DATE, end_date DATE)"):
+        cur.execute(f"CREATE TABLE {db}{sql}")
+    cur.execute(f"INSERT INTO {db}lu_publishers VALUES (1, 'Big Shop'), (2, 'Other Media')")
+    cur.execute(f"INSERT INTO {db}lu_subpublishers VALUES (10, 'Shop NL'), (11, 'Shop DE'), (20, 'Other NL')")
+    cur.execute(f"INSERT INTO {db}lu_sites VALUES (100, 'live.example', 'NL'), (101, 'ended.example', 'NL'), "
+                "(102, 'later.example', 'DE'), (103, 'never.example', 'DE'), (104, 'moved.example', 'NL')")
+    cur.execute(f"INSERT INTO {db}lu_subpub_to_pub VALUES (1, 10, '2020-01-01', NULL), "
+                "(1, 11, '2020-01-01', '2026-06-01'), (2, 20, NULL, NULL)")
+    cur.execute(f"INSERT INTO {db}lu_site_to_subpub VALUES (10, 100, '2021-01-01', NULL), "
+                "(10, 101, '2021-01-01', '2026-01-01'), (10, 102, '2999-01-01', NULL), "
+                "(11, 103, '2026-07-01', NULL), (11, 104, '2021-01-01', NULL), "
+                "(10, 104, '2026-06-01', NULL), (20, 100, '2020-01-01', '2021-01-01')")
+    conn.commit()
+
+
+def drop_central(conn):
+    conn.commit()
+    conn.cursor().execute(f"DROP DATABASE IF EXISTS `{CENTRAL_DB}`")
+
+
+class SiteTests(Base):
+    def setUp(self):
+        super().setUp()
+        make_central(self.conn)
+        self.party = cms_db.save_party(self.conn, {"name": "Bigshop", "kind": "client", "matches": ["bigshop.test"]},
+                                       OURS)
+
+    def tearDown(self):
+        drop_central(self.conn)
+        super().tearDown()
+
+    def sites(self):
+        return client_sites.for_party(self.conn, SETTINGS, self.party, today=date(2026, 12, 13))
+
+    def test_live_ended_and_never_connected(self):
+        found = self.sites()                       # "Bigshop" is "Big Shop": spaces and capitals do not matter
+        self.assertEqual((found["how"], found["publisher"]["id"]), ("name", 1))
+        self.assertEqual({s["name"]: s["state"] for s in found["sites"]},
+                         {"live.example": "live", "moved.example": "live", "later.example": "later",
+                          "ended.example": "ended"})       # never.example: the two links never ran together
+        self.assertEqual((found["live"], found["ended"], found["later"]), (2, 1, 1))
+        moved = next(s for s in found["sites"] if s["name"] == "moved.example")
+        self.assertEqual((moved["sub_publisher"], moved["since"]), ("Shop NL", date(2026, 6, 1)))
+        self.assertEqual(found["sites"][-1]["ended"], date(2026, 1, 1))
+
+    def test_which_publisher(self):
+        party = dict(cms_db.list_parties(self.conn, [self.party])[0])
+        save = lambda value: cms_db.save_party(self.conn, dict(party, publisher_id=value), OURS)
+        for value, how, live in ((2, "chosen", 0), (0, "none", 0), (99, "gone", 0), (None, "name", 2)):
+            save(value)
+            found = self.sites()
+            self.assertEqual((found["how"], found["live"]), (how, live), value)
+        save(2)
+        cms_db.add_match(self.conn, self.party, "bigshop.example", OURS)        # other changes keep the choice
+        cms_db.save_party(self.conn, {"id": self.party, "name": "Bigshop", "kind": "client",
+                                      "matches": ["bigshop.test"]}, OURS)
+        self.assertEqual(cms_db.list_parties(self.conn, [self.party])[0]["publisher_id"], 2)
+        with self.assertRaises(ValueError):
+            client_sites.for_party(self.conn, SETTINGS, 0)
+
+    def test_lists_that_are_not_there(self):
+        drop_central(self.conn)
+        found = self.sites()
+        self.assertIn(CENTRAL_DB, found["error"])
+        self.assertEqual(found["sites"], [])
+        with self.assertRaises(ValueError):
+            client_sites.central({"centralDatabase": "x`; DROP DATABASE y"})
+
+
+def talk(n, thread, days_ago, sender="ana@mobkoi.com", subject="Made up", body="made-up text"):
+    """An email of a conversation, dated back from now."""
+    row = fake(n, from_email=sender, subject=subject,
+               to="Me <me@massarius.com>" if not sender.endswith("massarius.com") else "Ana <ana@mobkoi.com>")
+    row["conversation_id"], row["body"] = thread, body
+    row["received_at"] = row["sent_on"] = datetime.now().replace(microsecond=0) - timedelta(days=days_ago)
+    return row
+
+
+class ProblemLLM:
+    """A problem when the text says "missing"; closed when it also says "solved". blind = sees no problem."""
+    def __init__(self, _settings=None, fail=False, blind=False):
+        self.fail, self.blind, self.asked = fail, blind, []
+
+    def check(self):
+        pass
+
+    def ask(self, system, user):
+        self.asked.append(user)
+        if self.fail:
+            raise OSError("down")
+        text = user.lower()
+        if system.startswith("You are given an email conversation"):
+            return json.dumps({"answer": "done" if "solved" in text else "waiting", "because": "latest"})
+        if "missing" not in text or self.blind:
+            return json.dumps({"problem": False, "what": "", "state": "", "why": ""})
+        return "<think>x</think>" + json.dumps({"problem": True, "what": "Statistics are missing",
+                                                "state": "closed" if "solved" in text else "open", "why": "latest"})
+
+
+class ProblemTests(Base):
+    def setUp(self):
+        super().setUp()
+        cms_db.save_emails(self.conn, [
+            talk(1, "A", 9, body="The stats are missing."),
+            talk(2, "A", 8, sender="me@massarius.com", body="We will look."),
+            talk(3, "B", 5, body="Here is our invoice."),
+            talk(4, "C", 3, sender="noreply@mobkoi.com", body="Your report is missing a signature."),
+            talk(5, "D", 90, body="Old: a file is missing.")])
+        self.party = cms_db.save_party(self.conn, {"name": "Mobkoi", "kind": "ssp", "matches": ["mobkoi.com"]}, OURS)
+
+    def find(self, llm=None):
+        llm = llm or ProblemLLM()
+        return problems.find(self.conn, SETTINGS, self.party, llm=llm), llm
+
+    def listing(self):
+        return problems.listing(self.conn, SETTINGS, self.party)
+
+    def test_conversations_are_read_and_grouped(self):
+        self.assertEqual(self.listing()["waiting"], 3)                  # not D: too long ago
+        done, llm = self.find()
+        self.assertEqual((done["total"], done["checked"], done["found"]), (2, 2, 1))     # not the automatic one
+        story = next(text for text in llm.asked if "We will look" in text)
+        self.assertLess(story.index("The stats are missing"), story.index("We will look"))
+        self.assertIn("from them", story)
+        self.assertIn("from Massarius", story)
+        found = self.listing()
+        self.assertEqual((found["open"], found["closed"], found["recent"], found["waiting"]), (1, 0, 1, 0))
+        self.assertEqual(found["problems"][0]["text"], "Statistics are missing")
+        self.assertEqual(self.find()[1].asked, [])                      # nothing new: nothing asked
+
+    def test_a_newer_email_is_read_again(self):
+        self.find()
+        cms_db.save_emails(self.conn, [talk(6, "A", 1, body="It is solved now, the missing stats are there.")])
+        self.assertEqual(self.listing()["waiting"], 1)
+        self.find()
+        found = self.listing()
+        self.assertEqual((found["open"], found["closed"]), (0, 1))
+        cms_db.save_emails(self.conn, [talk(7, "A", 0, body="Thank you.")])
+        self.find(ProblemLLM(blind=True))                              # the model sees no problem any more
+        self.assertEqual(self.listing()["closed"], 1)                  # it is still on the list
+
+    def test_replies_are_asked_about_separately(self):
+        _done, llm = self.find()
+        self.assertEqual(len(llm.asked), 3)          # B: the one email; A: its first email, then is it over
+        cms_db.save_emails(self.conn, [talk(6, "E", 2, body="Hello."), talk(7, "E", 1, body="A file is missing.")])
+        _done, llm = self.find()                     # it came up in a reply: first email, whole, is it over
+        self.assertEqual(len(llm.asked), 3)
+        self.assertEqual(self.listing()["open"], 2)
+        with self.assertRaises(ValueError):
+            problems.read_over('{"answer": "perhaps"}')
+
+    def test_what_you_changed_stays(self):
+        self.find()
+        one = self.listing()["problems"][0]
+        problems.change(self.conn, {"id": one["id"], "text": "  My   words ", "state": "closed"})
+        cms_db.save_emails(self.conn, [talk(6, "A", 1, body="Still missing.")])
+        _done, llm = self.find()
+        self.assertEqual(llm.asked, [])                                # yours is not asked about again
+        found = self.listing()["problems"][0]
+        self.assertEqual((found["text"], found["state"], found["by_whom"], found["news"]),
+                         ("My words", "closed", "you", True))
+        problems.change(self.conn, {"id": one["id"], "state": "removed"})
+        cms_db.save_emails(self.conn, [talk(7, "A", 0, body="Still missing.")])
+        self.find()
+        self.assertEqual(self.listing()["problems"], [])
+        for bad in ({"id": one["id"], "state": "maybe"}, {"id": 0}, {"id": one["id"], "text": "", "state": "open"}):
+            with self.assertRaises(ValueError):
+                problems.change(self.conn, bad)
+
+    def test_when_the_model_fails_nothing_is_saved(self):
+        done, _llm = self.find(ProblemLLM(fail=True))
+        self.assertEqual((done["checked"], done["errors"]), (0, 2))
+        self.assertEqual(self.find()[0]["checked"], 2)
+
+    def test_reading_the_answer(self):
+        self.assertIsNone(problems.read_answer('{"problem": false, "what": "x"}'))
+        self.assertIsNone(problems.read_answer('{"problem": true, "what": ""}'))
+        self.assertEqual(problems.read_answer('ok {"problem": true, "what": "Not  paid", "state": "Closed", '
+                                              '"why": "paid 11 Dec"}'), ("Not paid", "closed", "paid 11 Dec"))
+        self.assertEqual(problems.read_answer('{"problem": "yes", "what": "Late", "state": "?"}')[1], "open")
+        with self.assertRaises(ValueError):
+            problems.read_answer("no idea")
+
+
+DUTCH = ("Goedemorgen Vera,\n\nWij hebben de betaling van de factuur nog niet ontvangen. Kunnen jullie dit alvast "
+         "nakijken? Alvast bedankt voor het kijken, we horen graag wanneer het kan.\n\nMet vriendelijke groet,\nBo")
+
+
+class ExcludeTests(Base):
+    def setUp(self):
+        super().setUp()
+        cms_db.save_emails(self.conn, [
+            fake(1, from_email="ana@mobkoi.com", to="Me <me@massarius.com>"),
+            fake(2, from_email="me@massarius.com", to="Cy <cy@mail.mobkoi.com>", cc="Di <di@mobkoi.com>"),
+            fake(3, from_email="x@other.test", to="Me <me@massarius.com>", cc="Ana <ana@mobkoi.com>")])
+        self.party = cms_db.save_party(self.conn, {"name": "Mobkoi", "matches": ["mobkoi.com"]}, OURS)
+
+    def emails(self, **more):
+        return cms_db.party_emails(self.conn, self.party, **more)[1]
+
+    def test_every_email_says_why_it_is_on_the_list(self):
+        via = {e["from_email"]: [(v["role"], v["address"]) for v in e["via"]] for e in self.emails()}
+        self.assertEqual(via, {"ana@mobkoi.com": [("from", "ana@mobkoi.com")],
+                               "me@massarius.com": [("to", "cy@mail.mobkoi.com"), ("cc", "di@mobkoi.com")],
+                               "x@other.test": [("cc", "ana@mobkoi.com")]})
+
+    def test_not_theirs_and_put_back(self):
+        third = next(e for e in self.emails() if e["from_email"] == "x@other.test")
+        cms_db.exclude_email(self.conn, self.party, third["id"])
+        cms_db.exclude_email(self.conn, self.party, third["id"])                      # twice is fine
+        party = cms_db.list_parties(self.conn)[0]
+        self.assertEqual((party["emails"], party["excluded"]), (2, 1))
+        self.assertEqual(len(self.emails()), 2)
+        self.assertEqual([e["id"] for e in self.emails(excluded=True)], [third["id"]])
+        self.assertEqual(cms_db.search(self.conn, "mobkoi", OURS)["parties"][0]["emails"], 2)
+        cms_db.exclude_email(self.conn, self.party, third["id"], exclude=False)
+        self.assertEqual((cms_db.list_parties(self.conn)[0]["emails"], len(self.emails(excluded=True))), (3, 0))
+        for bad in ((0, third["id"]), (self.party, 0)):
+            with self.assertRaises(ValueError):
+                cms_db.exclude_email(self.conn, *bad)
+
+    def test_it_also_leaves_the_to_do_lines_and_what_is_read_about_them(self):
+        third = next(e for e in self.emails() if e["from_email"] == "x@other.test")
+        self.assertEqual(cms_db._parties_of(self.conn, [third["id"]]), {third["id"]: [(self.party, "Mobkoi")]})
+        cms_db.exclude_email(self.conn, self.party, third["id"])
+        self.assertEqual(cms_db._parties_of(self.conn, [third["id"]]), {})
+        self.assertNotIn(third["id"], [e["id"] for e in problems.threads(self.conn, SETTINGS, self.party)[1].get(
+            "e%d" % third["id"], [])])
+        cms_db.save_emails(self.conn, [fake(3, from_email="x@other.test", to="Me <me@massarius.com>",
+                                            cc="Ana <ana@mobkoi.com>")])                # a later scan: still off the list
+        self.assertEqual(len(self.emails()), 2)
+        cms_db.delete_party(self.conn, self.party)
+        self.assertEqual(self.count("SELECT COUNT(*) FROM party_excludes"), 0)
+
+
+class MappingCheckTests(Base):
+    def test_check_and_what_changed(self):
+        cms_db.save_emails(self.conn, [fake(1, from_email="ana@mobkoi.com"), fake(2, from_email="bo@shop.test"),
+                                       fake(3, from_email="cy@shop.test", cc="Ana <ana@mobkoi.com>")])
+        mob = cms_db.save_party(self.conn, {"name": "Mobkoi", "matches": ["mobkoi.com"]}, OURS)
+        first = cms_db.check_mapping(self.conn)
+        self.assertEqual((first["emails"], first["on_a_list"], first["on_no_list"], first["on_several"]), (3, 2, 1, 0))
+        self.assertIsNone(first["previous"])
+        self.assertEqual(cms_db.check_mapping(self.conn)["changed"], [])                 # nothing changed
+        cms_db.add_match(self.conn, mob, "shop.test", OURS)                               # the list is changed ...
+        again = cms_db.check_mapping(self.conn)                                           # ... and checked again
+        self.assertEqual((again["on_a_list"], again["on_no_list"], again["on_several"]), (3, 0, 0))
+        self.assertEqual(again["changed"], [{"name": "Mobkoi", "before": 2, "after": 3}])
+        self.assertEqual(again["previous"]["on_no_list"], 1)
+        cms_db.delete_party(self.conn, mob)
+        gone = cms_db.check_mapping(self.conn)
+        self.assertEqual((gone["on_a_list"], gone["changed"]), (0, [{"name": "Mobkoi", "before": 3, "after": None}]))
+
+
+class TranslateTests(Base):
+    def setUp(self):
+        super().setUp()
+        self.llm = FakeTranslator()
+
+    def stored(self, body=DUTCH, **more):
+        row = fake(1, from_email="bo@shop.test", **more)
+        row["body"] = body
+        cms_db.save_emails(self.conn, [row])
+        return self.count("SELECT id FROM emails")
+
+    def test_which_language(self):
+        self.assertEqual(translate.language_of(DUTCH), "nl")
+        self.assertEqual(translate.language_of("Hello Vera, we have not seen the payment. Please check this for us."), "en")
+        self.assertEqual(translate.language_of("Bitte prüfen Sie das und geben Sie uns Bescheid, danke. Wir warten "
+                                               "auf die Rechnung, die nicht ist"), "de")
+        self.assertEqual(translate.language_of("Bonjour, merci pour votre message. Nous avons reçu la facture pour le "
+                                               "mois et nous vous remercions."), "fr")
+        self.assertEqual(translate.language_of("ok"), "")
+        self.assertEqual(translate.language_of(""), "")
+
+    def test_only_the_emails_own_text(self):
+        body = DUTCH + "\n\nVan: Vera <vera@massarius.com>\nVerzonden: gisteren\nOnderwerp: oud\n\nIets oudsr."
+        self.assertNotIn("Iets oudsr", translate.own_text(body))
+        self.assertEqual(translate.own_text("   "), "")
+
+    def test_translated_once_and_kept(self):
+        email_id = self.stored()
+        self.assertEqual(translate.info(self.conn, email_id, DUTCH), {"language": "nl", "translation": None})
+        done = translate.translate(self.conn, SETTINGS, email_id, llm=self.llm)
+        self.assertEqual((done["language"], done["text"], done["cut"]), ("nl", "EN: " + translate.own_text(DUTCH), False))
+        self.assertEqual(translate.translate(self.conn, SETTINGS, email_id, llm=self.llm)["text"], done["text"])
+        self.assertEqual(len(self.llm.asked), 1)                                       # the second time from MySQL
+        self.assertEqual(translate.info(self.conn, email_id, DUTCH)["translation"]["text"], done["text"])
+        self.assertIn("Translate", self.llm.asked[0][0])
+
+    def test_long_ones_are_cut_and_odd_answers(self):
+        long = ("Wij hebben de factuur niet ontvangen en kunnen het niet vinden. " * 100)
+        email_id = self.stored(long)
+        done = translate.translate(self.conn, SETTINGS, email_id, llm=self.llm)
+        self.assertTrue(done["cut"])
+        self.assertLessEqual(len(self.llm.asked[0][1]), translate.LIMIT)
+        self.conn.cursor().execute("DELETE FROM email_translations")
+        self.conn.commit()
+        self.assertEqual(translate.translate(self.conn, SETTINGS, email_id, llm=FakeTranslator("SAME."))["language"], "en")
+        self.conn.cursor().execute("DELETE FROM email_translations")
+        self.conn.commit()
+        with self.assertRaises(RuntimeError):
+            translate.translate(self.conn, SETTINGS, email_id, llm=FakeTranslator("<think>x</think>  "))
+        self.assertEqual(self.count("SELECT COUNT(*) FROM email_translations"), 0)
+        with self.assertRaises(ValueError):
+            translate.translate(self.conn, SETTINGS, 0, llm=self.llm)
+        with self.assertRaises(ValueError):
+            translate.translate(self.conn, SETTINGS, self.stored("   ", subject="Empty"), llm=self.llm)
+
+
+class FakeTranslator:
+    """Stands in for AnythingLLM: "EN: " in front of the text, or a fixed answer."""
+    def __init__(self, answer=None):
+        self.answer, self.asked = answer, []
+
+    def check(self):
+        pass
+
+    def ask(self, system, user):
+        self.asked.append((system, user))
+        return self.answer if self.answer is not None else "<think>x</think>EN: " + user
 
 
 class CopyTests(Base):

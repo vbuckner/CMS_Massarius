@@ -36,6 +36,7 @@ DEFAULT_SETTINGS = {
     "myNames": [], "anythingllmCredentialsFile": "anythingllm.json", "anythingllmWorkspace": "cms-tagger",
     "llmBodyChars": 2000, "todoDays": 7, "todoAfterScan": True,
     "ticketSenders": ["azuredevops@microsoft.com", "zendesk.com"], "alwaysAsk": [],
+    "centralDatabase": "central_db", "problemDays": 60,
 }
 
 KINDS = ["ssp", "publisher", "client", "agency", "supplier", "finance", "other"]
@@ -52,6 +53,8 @@ def read_settings():
         pass
     if os.environ.get("CMS_DATABASE"):              # e.g. cms_v1_test for looking at the page with made-up data
         settings["database"] = os.environ["CMS_DATABASE"]
+    if os.environ.get("CMS_CENTRAL_DATABASE"):      # made-up billing lists to go with it
+        settings["centralDatabase"] = os.environ["CMS_CENTRAL_DATABASE"]
     return settings
 
 
@@ -159,6 +162,7 @@ TABLES = {
   status_text VARCHAR(1000) NULL COMMENT 'the current status, short',
   status_by  VARCHAR(10)   NULL COMMENT 'llm = suggested by AnythingLLM and kept as it was; you = written or changed by you',
   status_on  DATETIME      NULL,
+  publisher_id INT NULL COMMENT 'client: its publisher in central_db; empty = the same name, 0 = none',
   created_on DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP,
   updated_on DATETIME     NULL ON UPDATE CURRENT_TIMESTAMP,
   UNIQUE KEY uq_name (name)""",
@@ -215,6 +219,40 @@ TABLES = {
   checked_on DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
   found      TINYINT  NOT NULL,
   CONSTRAINT fk_checks_email FOREIGN KEY (email_id) REFERENCES emails (id) ON DELETE CASCADE""",
+    "problems": """
+  id       INT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+  party_id INT UNSIGNED NOT NULL,
+  thread   VARCHAR(255) NOT NULL COMMENT 'the conversation it was read from (or e + the id of a lone email)',
+  email_id BIGINT UNSIGNED NULL COMMENT 'the latest email of that conversation when it was read',
+  text     VARCHAR(300) NOT NULL DEFAULT '',
+  note     VARCHAR(300) NULL COMMENT 'why it is taken to be open or closed',
+  state    VARCHAR(10) NOT NULL COMMENT 'open, closed, none (read, no problem in it) or removed (you said so)',
+  by_whom  VARCHAR(10) NOT NULL DEFAULT 'llm' COMMENT 'llm, or you once you changed it',
+  news     TINYINT NOT NULL DEFAULT 0 COMMENT '1 = a newer email since you changed it',
+  last_on  DATETIME NULL COMMENT 'date of the latest email',
+  read_on  DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  UNIQUE KEY uq_party_thread (party_id, thread),
+  CONSTRAINT fk_problems_party FOREIGN KEY (party_id) REFERENCES parties (id) ON DELETE CASCADE,
+  CONSTRAINT fk_problems_email FOREIGN KEY (email_id) REFERENCES emails (id) ON DELETE SET NULL""",
+    "mapping_check": """
+  id         TINYINT UNSIGNED NOT NULL PRIMARY KEY COMMENT 'always 1: the last check only',
+  checked_on DATETIME NOT NULL,
+  data       MEDIUMTEXT NOT NULL COMMENT 'json: the totals and the emails per company at that time'""",
+    "party_excludes": """
+  party_id   INT UNSIGNED NOT NULL,
+  email_id   BIGINT UNSIGNED NOT NULL,
+  created_on DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (party_id, email_id),
+  KEY ix_email (email_id),
+  CONSTRAINT fk_excludes_party FOREIGN KEY (party_id) REFERENCES parties (id) ON DELETE CASCADE,
+  CONSTRAINT fk_excludes_email FOREIGN KEY (email_id) REFERENCES emails (id) ON DELETE CASCADE""",
+    "email_translations": """
+  email_id      BIGINT UNSIGNED NOT NULL PRIMARY KEY,
+  language      VARCHAR(10)  NOT NULL COMMENT 'nl, de, fr, ? when it was not clear, en when the model said so',
+  text          MEDIUMTEXT   NOT NULL COMMENT 'the email''s own text in English',
+  cut           TINYINT      NOT NULL DEFAULT 0 COMMENT '1 = only the start was translated',
+  translated_on DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  CONSTRAINT fk_translations_email FOREIGN KEY (email_id) REFERENCES emails (id) ON DELETE CASCADE""",
     "runs": """
   id          INT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
   started_at  DATETIME     NOT NULL,
@@ -246,6 +284,10 @@ def ensure_tables(conn):
     if not cur.fetchone():
         cur.execute("ALTER TABLE parties ADD COLUMN status_text VARCHAR(1000) NULL, ADD COLUMN status_by VARCHAR(10) NULL, "
                     "ADD COLUMN status_on DATETIME NULL AFTER notes")
+    cur.execute("SELECT 1 FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'parties' "
+                "AND COLUMN_NAME = 'publisher_id'")
+    if not cur.fetchone():                                    # a database made before 1.0.6
+        cur.execute("ALTER TABLE parties ADD COLUMN publisher_id INT NULL AFTER status_on")
     conn.commit()
     fill_shapes(conn)               # emails stored before reports existed, or by a scan started before that
 
@@ -494,11 +536,54 @@ def _where(matches):
     return "(" + " OR ".join(parts or ["FALSE"]) + ")", args
 
 
+def check_mapping(conn):
+    """Works out again, from the emails held, which company each email belongs to. Nothing is re-read from Outlook
+    and nothing is stored per email. Returns the totals and the counts per company, compares them with those of the
+    last check (kept in `mapping_check`), and keeps these for next time."""
+    import json
+    cur = conn.cursor()
+    cur.execute("SELECT id FROM emails WHERE duplicate_of IS NULL")
+    ids = [r[0] for r in cur.fetchall()]
+    on_a_list = on_several = 0
+    for start in range(0, len(ids), 1000):
+        for found in _parties_of(conn, ids[start:start + 1000]).values():
+            on_a_list += 1
+            on_several += len(found) > 1
+    cur.execute("SELECT COUNT(*) FROM party_excludes")
+    taken_off = cur.fetchone()[0]
+    parties = [{"id": p["id"], "name": p["name"], "emails": p["emails"]} for p in list_parties(conn)]
+    now = {"emails": len(ids), "on_a_list": on_a_list, "on_no_list": len(ids) - on_a_list, "on_several": on_several,
+           "taken_off": taken_off, "parties": parties}
+    cur.execute("SELECT checked_on, data FROM mapping_check WHERE id = 1")
+    row = cur.fetchone()
+    before = json.loads(row[1]) if row else None
+    changed = []
+    if before:
+        was = {p["id"]: p for p in before["parties"]}
+        for p in parties:
+            old = was.get(p["id"])
+            if old is None:
+                changed.append({"name": p["name"], "before": None, "after": p["emails"]})
+            elif old["emails"] != p["emails"]:
+                changed.append({"name": p["name"], "before": old["emails"], "after": p["emails"]})
+        now_ids = {p["id"] for p in parties}
+        changed += [{"name": p["name"], "before": p["emails"], "after": None} for p in before["parties"]
+                    if p["id"] not in now_ids]
+    cur.execute("REPLACE INTO mapping_check (id, checked_on, data) VALUES (1, NOW(), %s)", (json.dumps(now),))
+    conn.commit()
+    return {"emails": now["emails"], "on_a_list": on_a_list, "on_no_list": now["on_no_list"],
+            "on_several": on_several, "taken_off": taken_off, "companies": len(parties),
+            "previous_on": str(row[0]) if row else None,
+            "previous": {k: before[k] for k in ("emails", "on_a_list", "on_no_list", "on_several")} if before else None,
+            "changed": sorted(changed, key=lambda c: c["name"].lower())}
+
+
 def list_parties(conn, ids=None):
     """The parties by name, each with its matches, number of emails and the latest one; reports are counted
     apart (reports, last_report)."""
     cur = conn.cursor()
-    cur.execute("SELECT id, name, kind, notes, status_text, status_by, status_on FROM parties ORDER BY name")
+    cur.execute("SELECT id, name, kind, notes, status_text, status_by, status_on, publisher_id FROM parties "
+                "ORDER BY name")
     parties = [p for p in _rows(cur) if ids is None or p["id"] in ids]
     cur.execute("SELECT party_id, match_text FROM party_matches ORDER BY match_text")
     matches = {}
@@ -511,8 +596,11 @@ def list_parties(conn, ids=None):
                     "MAX(IF(r.sender IS NULL, e.received_at, NULL)), "
                     "COUNT(DISTINCT IF(r.sender IS NULL, NULL, e.id)), MAX(IF(r.sender IS NULL, NULL, e.received_at)) "
                     f"FROM email_addresses a JOIN emails e ON e.id = a.email_id {REPORT_JOIN}"
-                    f"WHERE e.duplicate_of IS NULL AND {where}", args)
+                    f"WHERE e.duplicate_of IS NULL AND {where} AND NOT EXISTS "
+                    "(SELECT 1 FROM party_excludes x WHERE x.party_id = %s AND x.email_id = e.id)", args + [p["id"]])
         p["emails"], p["last"], p["reports"], p["last_report"] = cur.fetchone()
+        cur.execute("SELECT COUNT(*) FROM party_excludes WHERE party_id = %s", (p["id"],))
+        p["excluded"] = cur.fetchone()[0]
     return parties
 
 
@@ -527,6 +615,8 @@ def save_party(conn, data, our_domains):
         raise ValueError(f"the type must be one of: {', '.join(KINDS)}")
     matches = sorted({clean_match(m, our_domains) for m in data.get("matches") or [] if str(m).strip()})
     notes = str(data.get("notes") or "")[:500]
+    publisher = data.get("publisher_id")
+    publisher = None if publisher in (None, "") else int(publisher)
     cur = conn.cursor()
     try:
         if data.get("id"):
@@ -540,6 +630,8 @@ def save_party(conn, data, our_domains):
         else:
             cur.execute("INSERT INTO parties (name, kind, notes) VALUES (%s, %s, %s)", (name, kind, notes))
             party_id = cur.lastrowid
+        if "publisher_id" in data:                      # not sent = left as it is
+            cur.execute("UPDATE parties SET publisher_id = %s WHERE id = %s", (publisher, party_id))
         for match in matches:
             cur.execute("SELECT p.name FROM party_matches m JOIN parties p ON p.id = m.party_id WHERE m.match_text = %s",
                         (match,))
@@ -586,10 +678,11 @@ def delete_party(conn, party_id):
     conn.commit()
 
 
-def party_emails(conn, party_id, limit=100, offset=0, reports=False):
+def party_emails(conn, party_id, limit=100, offset=0, reports=False, excluded=False):
     """(party, emails) - the emails from, to or copying the party, newest first, copies in other mailboxes once.
-    Each email says its direction: 'from them', 'to them' or 'copied to them'. Reports are left out;
-    reports=True gives those instead."""
+    Each email says its direction: 'from them', 'to them' or 'copied to them', and `via`: the addresses that put it on
+    this list. Reports are left out; reports=True gives those instead. Emails you took off its list ("not theirs")
+    are left out; excluded=True gives only those."""
     found = list_parties(conn, [int(party_id)])
     if not found:
         return None, []
@@ -600,17 +693,44 @@ def party_emails(conn, party_id, limit=100, offset=0, reports=False):
                 "e.attachment_count, e.entry_id IS NOT NULL AS can_open, "
                 "MAX(a.role = 'from') AS is_from, MAX(a.role = 'to') AS is_to "
                 f"FROM email_addresses a JOIN emails e ON e.id = a.email_id {REPORT_JOIN}"
-                f"WHERE e.duplicate_of IS NULL AND r.sender IS {'NOT ' if reports else ''}NULL AND {where} "
+                "LEFT JOIN party_excludes x ON x.party_id = %s AND x.email_id = e.id "
+                f"WHERE e.duplicate_of IS NULL AND {'x.email_id IS NOT NULL' if excluded else 'x.email_id IS NULL'} "
+                f"AND {'TRUE' if excluded else 'r.sender IS ' + ('NOT ' if reports else '') + 'NULL'} AND {where} "
                 "GROUP BY e.id ORDER BY e.received_at DESC, e.id DESC LIMIT %s OFFSET %s",
-                args + [int(limit), int(offset)])
+                [party["id"]] + args + [int(limit), int(offset)])
     emails = _rows(cur)
     tagged = tags_of(conn, [e["id"] for e in emails])
+    via = {}
+    if emails:
+        cur.execute(f"SELECT a.email_id, a.role, a.address FROM email_addresses a WHERE a.email_id IN "
+                    f"({','.join(['%s'] * len(emails))}) AND {where} ORDER BY FIELD(a.role, 'from', 'to', 'cc'), a.address",
+                    [e["id"] for e in emails] + args)
+        for email_id, role, address in cur.fetchall():
+            via.setdefault(email_id, []).append({"role": role, "address": address})
     for e in emails:
+        e["via"] = via.get(e["id"], [])
         e["tags"] = tagged.get(e["id"], [])
         is_from, is_to = e.pop("is_from"), e.pop("is_to")
         e["direction"] = "from them" if is_from else "to them" if is_to else "copied to them"
         e["can_open"] = bool(e["can_open"])
     return party, emails
+
+
+def exclude_email(conn, party_id, email_id, exclude=True):
+    """'Not theirs': the email stays held, but is no longer on this company's list (exclude=False puts it back)."""
+    cur = conn.cursor()
+    cur.execute("SELECT 1 FROM parties WHERE id = %s", (int(party_id),))
+    if not cur.fetchone():
+        raise ValueError("that one is no longer on the list")
+    cur.execute("SELECT 1 FROM emails WHERE id = %s", (int(email_id),))
+    if not cur.fetchone():
+        raise ValueError("no such email")
+    if exclude:
+        cur.execute("INSERT IGNORE INTO party_excludes (party_id, email_id) VALUES (%s, %s)",
+                    (int(party_id), int(email_id)))
+    else:
+        cur.execute("DELETE FROM party_excludes WHERE party_id = %s AND email_id = %s", (int(party_id), int(email_id)))
+    conn.commit()
 
 
 def tags_of(conn, email_ids):
@@ -864,7 +984,11 @@ def _parties_of(conn, email_ids):
         for key in [address] + [".".join(labels[i:]) for i in range(len(labels) - 1)]:
             if key in owner:
                 out.setdefault(email_id, set()).add(owner[key])
-    return {i: sorted(found, key=lambda p: p[1].lower()) for i, found in out.items()}
+    cur.execute(f"SELECT x.email_id, p.id, p.name FROM party_excludes x JOIN parties p ON p.id = x.party_id "
+                f"WHERE x.email_id IN ({','.join(['%s'] * len(email_ids))})", email_ids)
+    for email_id, party_id, name in cur.fetchall():             # taken off that company's list by you
+        out.get(email_id, set()).discard((party_id, name))
+    return {i: sorted(found, key=lambda p: p[1].lower()) for i, found in out.items() if found}
 
 
 def list_todos(conn, our_domains, party_id=None):

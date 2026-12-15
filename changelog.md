@@ -2,6 +2,26 @@
 
 Newest first. One entry per version (the `version:` line in steps.md). Up to v 0.0.14: see `v0/changelog.md`.
 
+## v 1.0.8 (2026-12-15)
+- Scan tab: a 'Re-check the mapping' button (light green) right of 'Scan now', which is now a darker blue; same lean
+  and light band as the menu buttons. It works the email -> company mapping out again from the emails held and shows
+  totals (on a list / on several / on none) and what changed per company since the last check. New table
+  `mapping_check` (one row: the last check).
+
+## v 1.0.7 (2026-12-15)
+- Emails that are not in English: opening one shows the English first (AnythingLLM on this PC, kept in MySQL in the new
+  table `email_translations`) and the original folded under it. `translate.py`; English is skipped by word lists.
+- Each email in a company's list says which address put it there ('via from: ...'), and a 'Not theirs' button takes it
+  off that company's list (new table `party_excludes`; 'Taken off this list' puts it back).
+
+## v 1.0.6 (2026-12-13)
+- Ask, clients: a 'Sites' box - the sites of the client's publisher, live / ended / not started, read only from
+  `central_db` (publisher > sub publisher > site with their dates). A client is linked to the publisher of the same
+  name, or to the one picked under the cog ('Billing publisher', new column `parties.publisher_id`).
+- Ask, every company: a 'Problems' box - AnythingLLM reads each email conversation of the last 60 days and lists what
+  is wrong, open or closed (new table `problems`, `problems.py`). Yours to correct; 'Not a problem' takes one off.
+- settings.json: `centralDatabase`, `problemDays`. Both changes to the database are made by itself at the next start.
+
 ## v 1.0.5 (2026-12-11)
 - Spinner while AnythingLLM suggests a status: shapes (circle, box, diamond, triangle - a different one each time) turning
   in a rainbow ring, gently pulsing. The Scan and to-do spinners pick a shape the same way.

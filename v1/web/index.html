@@ -114,11 +114,13 @@
           <label>Days back <input id="s-days" type="number" min="1" max="365" value="1"></label>
           <div class="buttons">
             <button id="s-run" class="primary">Scan now</button>
+            <button id="s-map" type="button" title="Works out again, from the emails already held, which company each one belongs to (nothing is read from Outlook)">Re-check the mapping</button>
             <button id="s-stop" class="stop" type="button" hidden>Stop</button>
           </div>
           <p class="muted">Reads the ticked mailboxes in Outlook (read only). Emails are linked to your list by their
             addresses; the new ones that look like requests then get to-do suggestions from AnythingLLM on this PC.
             <b>Stop</b> ends the scan after the email it is on and keeps what has been read.</p>
+          <div id="s-mapping" class="mapping-result" hidden></div>
           <div id="c-list" class="checks"></div>
         </div>
       </div>
@@ -149,7 +151,7 @@
       <button id="p-add" class="add-tag">Add one</button>
     </div>
     <table class="list tags-table parties-table">
-      <thead><tr><th>Name</th><th>Type</th><th>Domains / addresses</th><th>Notes</th><th>Emails</th><th></th></tr></thead>
+      <thead><tr><th>Name</th><th>Type</th><th>Domains / addresses</th><th>Notes</th><th>Billing publisher</th><th>Emails</th><th></th></tr></thead>
       <tbody id="p-rows"></tbody>
     </table>
     <p id="p-none" class="muted" hidden>Nothing on the list yet: add from the domains below.</p>

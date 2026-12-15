@@ -20,8 +20,8 @@ small steps unless told otherwise, and an entry in `changelog.md` for each.
   `CMS_DATABASE=cms_v1_test CMS_PORT=8781 CMS_LOG=logs/test_scan.log python server.py` (in `v1`), after checking that
   every `message_id` there ends `@example.test>`. Never click "Scan now" on it: that reads real mail.
 - No libraries where they are not needed: only `MySQLdb` and `pywin32`. The page is plain HTML / CSS / JS, no CDN.
-- MySQL = the local MySQL80 service only (3306, started by hand). Never touch billing_ms, central_db,
-  temp_import_db or MariaDB.
+- MySQL = the local MySQL80 service only (3306, started by hand). Never touch billing_ms, temp_import_db or MariaDB.
+  `central_db` is read only (SELECT), for the list of sites (asked for on 13 Dec 2026).
 - Outlook = the logged-in classic Outlook through COM, read only (never move, flag or mark read). The server must run
   from a NORMAL cmd (diagnose.is_elevated()).
 - Never open credential files (`C:\dev\credentials\*.json`, `credentials/*`). The code reads them.
@@ -35,13 +35,25 @@ small steps unless told otherwise, and an entry in `changelog.md` for each.
   docstring), `web/`, `config/settings.json`, `scripts/schedule_scan.ps1`, `copy_from_v0.py` (one-off, done).
 - Tables: `emails` (unique account + message_id; `duplicate_of` / `also_in` for the same email in several
   mailboxes), `email_addresses` (from / to / cc with domain: this is what links an email to a party), `attachments`,
-  `runs`, `email_shapes`; the user's own lists `parties`, `party_matches`, `ignored_domains`, `report_rules`, `tags`, `email_tags` (keep
+  `runs`, `email_shapes`; the user's own lists `parties`, `party_matches`, `ignored_domains`, `report_rules`, `tags`, `email_tags`, `problems` (keep
   these if data is ever cleared).
 - Reports: `cms_db.subject_shape()` takes dates / numbers out of a subject ('' for replies and forwards); a report is
   a sender + shape the user marked. Left out of a party's emails, never analysed unless asked. If the shape rules
   change, empty `email_shapes` (it refills) and check that the user's `report_rules` still match.
 - Ticket senders (`ticketSenders`) are always asked about and never likely reports; `alwaysAsk` = colleagues.
 - The server reports `stale` when a `v1/*.py` changed after its start: tell the user to restart.
+- Sites (`client_sites.py`): central_db `lu_publishers` > `lu_subpub_to_pub` > `lu_site_to_subpub` > `lu_sites`; a link
+  counts from start_date up to, not on, end_date. `parties.publisher_id`: NULL = same name, 0 = none.
+- "Re-check the mapping" (`cms_db.check_mapping`, Scan tab): recomputes the mapping live and compares per company with
+  the previous check kept in `mapping_check` (one row). It changes no mapping; the mapping is always live.
+- Translation (`translate.py`): the email's own text (not quoted mail, not the disclaimer) to English by AnythingLLM when
+  the page opens an email that is not English (word lists in `language_of`; the model ignores "answer SAME"). Kept in
+  `email_translations`; one at a time (a lock in server.py).
+- "Not theirs": `party_excludes` (party, email) leaves an email out of that company's list, counts, problems and
+  to-do chips; a match is still by address only. Keep `party_excludes` and `email_translations` if data is cleared.
+- Problems (`problems.py`): one conversation at a time (first email, else whole; then "is it over?"). Asking for both
+  in one question got solved ones wrong; after changing a prompt, re-test on made-up conversations with known answers.
+  `problems` is kept (state none = read, nothing wrong; removed = the user's no). by_whom 'you' is never overwritten.
 - To-dos (`todo.py`): rules pick request-like emails (`skip_reason`, `candidates`), AnythingLLM suggests one line
   each (about 7 s; only a localhost AnythingLLM is accepted), the user accepts or dismisses. Runs at the end of a scan
   (`todoAfterScan`) and from the page (a thread in `server.py`); one at a time by a MySQL named lock. `todos` is the
@@ -49,7 +61,8 @@ small steps unless told otherwise, and an entry in `changelog.md` for each.
 - A match is a domain (subdomains included) or one full address; never your own or a public mail domain as a whole.
 - Windows task "CMS Massarius scan" (09:00, 17:00) runs `v1/scan.py`. A scheduled run is skipped while another runs.
 - A live run holds a MySQL named lock; long loops take `stop` and write `say()` lines (counts only).
-- Tests: `python -m unittest discover -s tests` in `v1` (database `cms_v1_test`, made-up data, fake Outlook).
+- Tests: `python -m unittest discover -s tests` in `v1` (database `cms_v1_test`, made-up data, fake Outlook; made-up
+  billing lists in `cms_v1_central_test`). For the browser copy also set `CMS_CENTRAL_DATABASE` to made-up lists.
 - The server reads `web/` on each request (refresh the page); changes to `server.py` / `cms_db.py` need a restart.
 
 ## Look of the page (asked for in v0, keep)

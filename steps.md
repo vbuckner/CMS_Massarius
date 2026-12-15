@@ -22,7 +22,7 @@ restrictions
       python server.py
       (page: http://127.0.0.1:8770)
 
-version: v 1.0.5
+version: v 1.0.8
 
 How this file is laid out: newest requests first, then what is still open (grouped by subject), then the goals,
 then what was done earlier (older at the bottom).
@@ -30,6 +30,83 @@ then what was done earlier (older at the bottom).
 ==================================================================================================================
 1. NEWEST REQUESTS (newest first)
 ==================================================================================================================
+
+v 1.0.8
+
+- ✓ need another button to re-evaluate the mapping of the emails
+  - ✓ set to the right of scan
+  - ✓ colour gradient similare to the top buttons, but in a light green
+  - note: 'Re-check the mapping' on the Scan tab. It works out again, from the emails already held, which company
+    each one belongs to (nothing is read from Outlook, nothing is stored per email - the lists follow your domains at
+    once anyway, so this is for seeing it). It says how many emails are on a company's list, on more than one, and on
+    none, and what changed per company since the last time you pressed it (the first press only keeps the starting
+    point). It also refreshes the lists and counts on the page.
+- ✓ scan button
+  - ✓ colour gradient in a darker blue
+
+v 1.0.7
+
+- scan
+  - ✓ confirm that the ssps/clients and others are being mapped via a tag; or some other route?
+    - answer: not via a tag. Each SSP / client is a company on your list (cog > SSPs & clients) with domains and
+      addresses. An email belongs to it when an address on it (from, to or cc) is at one of those domains (subdomains
+      included) or is one of those addresses. Nothing is stored per email: it is worked out each time the page asks.
+      Tags are a separate thing, put on by hand only (11 on emails so far); v0's rule-based tagging was not brought over.
+  - I changed wppmedia to wpp
+    - ✓ i need a way to re-evaluate the emails to tags -> no need to re-pull, just reassign?
+      - answer: neither is needed. Change a domain on the list and the lists and counts follow at once, from the emails
+        already held. Nothing is re-pulled, and there is no stored tag to redo.
+    - ✓ also there were emails about the aa that had nothing to do with wpp media.
+      - ✓ check whether it was in a previous email and pulled from that? or whether there is something wrong with the automapping
+        - answer: not pulled from a previous email: an email is matched only by its own addresses, never by its
+          conversation or an earlier email. Counts now (no text read): WPP / TMP has 1 domain and 12 emails, and none of
+          them carries another outside company's address. 65 emails have an address with 'wpp' in its domain, at 2
+          domains: 12 are on WPP / TMP and 52 are on no list (the other domain, probably the one you had before).
+          The automapping cannot know what an email is about: when an agency's person writes about AA, it lands with
+          the agency. I cannot say more without reading them.
+          Built (1.0.7): each email in a company's list says 'via from: address' (which address, from / to / cc, put it
+          there), and a small 'Not theirs' button takes it off that company's list. The email stays held; the fold
+          'Taken off this list' under the emails shows them, with 'Put back'. It also leaves the company's counts,
+          problems and to-do lines. Nothing is done automatically: it is your call per email.
+  - ✓ confirm whether it is possible to auto translate the body text to english (present this first) and collaspe the original lang body (incase need to see the normal)
+    - answer: yes.
+    - note: built (1.0.7). Open an email that is not in English (on Ask, Reports or To-do): the English comes first,
+      translated by AnythingLLM on this PC (about 15 to 25 seconds for a typical email), and the original is folded under
+      it. The translation is kept in MySQL (new table), so each email is done once. Only the email's own text is
+      translated, not the earlier messages quoted under it, and a long one is cut at 3,000 characters. English is
+      skipped by word lists; an email too short to tell has a 'Translate to English' button.
+    - ✓ can anything llm be used to translate?
+      - answer: yes. Tried on made-up Dutch and German: good English. About 12 seconds for a short email, over a minute
+        for a long one. It does not reliably answer 'already English', so the page would skip English by word lists.
+        About 640 of the 2,345 held emails look non-English (about 610 Dutch, 27 French; rough count).
+
+v 1.0.6
+
+- idea for summary ssp
+  - current status
+    - live/used (ad tech have a section for this - tbd how to read)
+      - note: not built - waiting for you: how that section is read.
+    - revenue for last week and last two months (via BQ later)
+      - note: not built - waits for BigQuery (section 2, E).
+    - ✓ problems (list of (possible) problems that the latest emails are trying to sort)
+      - note: built. Open a company on the Ask tab > 'Problems' > 'Find problems in the emails'. AnythingLLM
+        (on this PC) reads each conversation of the last 60 days (about 13 seconds each) and lists what is
+        wrong, open or closed. Change the words or open / closed, or 'Not a problem'; what you change is not
+        overwritten. A conversation is read again only when a newer email arrives. Not automatic after a scan.
+    - last invoices received (go back 35 days) (via records held / my_sql db)
+      - note: not built - MySQL holds no invoice records yet. Say where they will be (your other chat?).
+- ideas for summary client/publisher
+  - current status
+    - ✓ list of sites, whether they are live - my_sql 'site to subpub' table
+      - note: built, for clients. The 'Sites' box reads central_db (read only): publisher > sub publisher > site,
+        live / ended / not started by the start and end dates. 5 of your 22 clients have the same name as a
+        publisher there: pick the publisher for the others under the cog (SSPs & clients).
+  - ✓ problems / questions
+    - ✓ attempt count of problems in the last 60 days via my_sql records
+      - note: at the top of the Problems box: open, closed, and how many had an email in the last 60 days.
+    - ✓ list of the latest emails problems -- summary from all emails
+      - example - i've note been paid sent 10th dec -- response from massarius 11th dec payment made (probably closed)
+      - example - stats on dashboard are missing - (open) no response yet
 
 v 1.0.5
 
@@ -171,12 +248,24 @@ v 1.0.4
     redone with the stricter question. Please look at what is suggested and say if it is still too much / too little.
   - the to-do is not closed by itself when the work is done - not built
 
+- H. Summaries per SSP / client (your 'ideas' in section 1) - what is left
+  - link the clients to their publisher under the cog (yours)
+  - SSP live / used: how the ad tech section is read (yours)
+  - revenue: BigQuery (E)
+  - last invoices received: where the records will be
+  - check the problems found on your real emails, and say if it lists too much or too little
+- ✓ I. Translate email text to English (from your 'scan' step) - built in 1.0.7 (section 1)
+  - maybe: 'translate this company's emails' in the background (about 25 seconds each) - not built, say if wanted
+
+- ✓ J. Why an email is on a company's list (from your 'scan' step) - built in 1.0.7 (section 1)
+
 ==================================================================================================================
 3. GOALS (the aim, kept as you wrote them)
 ==================================================================================================================
 
 - to connect requests to/from ssps (demand sources) and publishers (clients)
-  - note: built so far - the emails (Ask), to-dos from emails, reports kept apart, tags by hand.
+  - note: built so far - the emails (Ask), to-dos from emails, reports kept apart, tags by hand, a client's sites,
+    problems from the emails.
 - one place to find it all
 - example (desired outcome at the end - not needed initially)
   - I ask about mobkoi

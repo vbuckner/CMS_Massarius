@@ -446,3 +446,35 @@ tr.finance > td:first-child { box-shadow: inset 3px 0 0 #2e9d5b; }
 .tall { max-height: 500px; overflow: auto; }
 .tall th { position: sticky; top: 0; z-index: 1; }
 .fold p { padding: 0 10px; }
+
+/* a client's sites, and the problems read from the emails */
+.problem-acts { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; padding: 0 10px 8px; }
+.problem-table td:first-child { width: 90px; }
+.problem-table td.what { width: 62%; }
+.problem-table td.what textarea { min-height: 40px; font-size: 13px; }
+.problem-table td.source { cursor: pointer; }
+.problem-table tr.closed textarea { color: var(--muted); }
+.parties-table select.publisher { max-width: 190px; }
+
+/* the English text of an email, "not theirs" */
+.translation { border-left: 3px solid var(--accent); padding-left: 10px; margin: 8px 0; }
+.translation .body { border-top: 0; padding-top: 4px; }
+.translate-wait { display: flex; align-items: center; gap: 8px; margin: 8px 0; }
+details.original { margin: 6px 0; }
+details.original > summary { cursor: pointer; color: var(--muted); font-size: 12px; }
+button.small { font-size: 11px; padding: 1px 7px; margin-left: 4px; }
+
+/* Scan page: Scan in a darker blue, "Re-check the mapping" next to it in a light green - the same lean and band as the menu */
+button#s-run, button#s-map {
+  --b-base: #1d4f91; --b-light: #3a76c4; --b-edge: #143a6b; --b-text: #fff;
+  min-width: 96px; padding: 7px 18px; border-radius: 7px; cursor: pointer; font-weight: 600;
+  color: var(--b-text); border: 1px solid var(--b-edge);
+  background: linear-gradient(var(--tab-angle), var(--b-base) 0, var(--b-light) var(--tab-band), var(--b-base) calc(var(--tab-band) * 2), var(--b-base) 100%);
+  box-shadow: inset 1px 1px 0 rgba(255,255,255,.35), inset -1px -1px 0 rgba(0,0,0,.25), 0 2px 3px rgba(0,0,0,.25);
+}
+button#s-map { --b-base: #bfe8c9; --b-light: #e3f7e8; --b-edge: #6fb987; --b-text: #14532d; }
+button#s-run:hover:not(:disabled), button#s-map:hover:not(:disabled) { filter: brightness(1.06); }
+button#s-run:active:not(:disabled), button#s-map:active:not(:disabled) { transform: translateY(1px); }
+button#s-run:disabled, button#s-map:disabled { opacity: .55; cursor: default; }
+.mapping-result { font-size: 12px; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 8px 12px; }
+.mapping-result ul { margin: 4px 0 0; padding-left: 18px; max-height: 160px; overflow: auto; }

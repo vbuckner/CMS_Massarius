@@ -5,7 +5,10 @@
     GET  /api/checks                is everything a scan needs running
     GET  /api/search?q=mobkoi       "Ask about ...": matching SSPs / clients and loose domains
     GET  /api/parties               the list;  GET /api/parties/<id>?offset=0  one of them with its emails
-                                    (reports left out; &reports=1 gives its reports instead)
+                                    (reports left out; &reports=1 gives its reports instead; &excluded=1 the ones
+                                    taken off its list)
+    POST /api/parties/exclude       {"party", "email_id", "exclude": true | false}  "not theirs" / put back
+    POST /api/translate             {"email_id"}  the email's own text in English (AnythingLLM, kept in MySQL)
     GET  /api/reports               likely reports, your reports and the ones you said are not
     POST /api/reports               {"sender", "shape", "status": "report" | "not" | ""}
     POST /api/parties               {"id", "name", "kind", "matches": [...]}  add or change
@@ -17,6 +20,12 @@
     POST /api/todos/delete          {"id": n}
     GET  /api/todos/find?days=7     is AnythingLLM being asked, how far, and how many emails wait
     POST /api/todos/find            {"days": n}  starts asking;  POST /api/todos/stop  ends it
+    POST /api/mapping/check         works the mapping of the held emails out again; totals and what changed since last time
+    GET  /api/publishers            the publishers of the billing lists (central_db), for the drop down under the cog
+    GET  /api/sites?party=<id>      the sites of that client, live or ended (read only from central_db)
+    GET  /api/problems?party=<id>   the problems kept for that one, and how many conversations wait to be read
+    POST /api/problems/find         {"party": id}  starts reading;  POST /api/problems/stop  ends it
+    POST /api/problems/change       {"id", "state": "open" | "closed" | "removed", "text"}
     GET  /api/tags                  the tag names, each with how many emails have it
     POST /api/parties/status        {"id", "text", "by": "you" | "llm"}  (empty text clears it)
     POST /api/parties/status/suggest {"id"}  AnythingLLM's draft from the latest emails (not saved)
@@ -43,10 +52,13 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
+import client_sites
 import cms_db
 import diagnose
+import problems
 import status
 import todo
+import translate
 
 WEB = cms_db.ROOT / "web"
 LOG = Path(os.environ.get("CMS_LOG") or cms_db.ROOT / "logs" / "scan.log")    # CMS_LOG: e.g. a test copy
@@ -55,6 +67,9 @@ NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 _scan = {"proc": None}
 _lock = threading.Lock()
 _finding = {"thread": None, "stop": threading.Event(), "total": 0, "checked": 0, "found": 0, "message": ""}
+_translating = threading.Lock()                     # one translation at a time: the model is one
+_reading = {"thread": None, "stop": threading.Event(), "party": None, "total": 0, "checked": 0, "found": 0,
+            "message": ""}                                  # the problems of one company at a time
 
 
 def code_stamp():
@@ -145,6 +160,47 @@ def start_finding(settings, days):
         _finding.update(total=0, checked=0, found=0, message="")
         _finding["thread"] = threading.Thread(target=ask_for_todos, args=(settings, days), daemon=True)
         _finding["thread"].start()
+
+
+def reading_running():
+    thread = _reading["thread"]
+    return thread is not None and thread.is_alive()
+
+
+def read_problems(settings, party_id):
+    """The background work of "Find problems in the emails"."""
+    try:
+        conn = cms_db.connect(settings)
+        try:
+            cms_db.ensure_tables(conn)
+            done = problems.find(conn, settings, party_id, stop=_reading["stop"].is_set,
+                                 progress=lambda now: _reading.update(now))
+            _reading["message"] = done["message"]
+        finally:
+            conn.close()
+    except (RuntimeError, ValueError) as err:
+        _reading["message"] = str(err)
+    except Exception as err:
+        _reading["message"] = diagnose.explain(err)["summary"]
+
+
+def start_reading(settings, party_id):
+    with _lock:
+        if reading_running():
+            raise RuntimeError("problems are already being looked for: wait for that one, or stop it")
+        _reading["stop"].clear()
+        _reading.update(party=party_id, total=0, checked=0, found=0, message="")
+        _reading["thread"] = threading.Thread(target=read_problems, args=(settings, party_id), daemon=True)
+        _reading["thread"].start()
+
+
+def reading_state(party_id):
+    """What the page shows while (or after) reading, for this company."""
+    running = reading_running()
+    mine = _reading["party"] == party_id
+    state = {k: _reading[k] if mine else (0 if k != "message" else "") for k in ("total", "checked", "found", "message")}
+    state.update(running=running and mine, busy=running and not mine)
+    return state
 
 
 def days_from(value, settings):
@@ -274,6 +330,17 @@ class Handler(BaseHTTPRequestHandler):
                                         todoDays=settings["todoDays"]))
                 if parts[1:] == ["tags"]:
                     return self.ok(cms_db.list_tags(conn))
+                if parts[1:] == ["publishers"]:
+                    try:
+                        return self.ok({"publishers": client_sites.publishers(conn, settings), "error": ""})
+                    except RuntimeError as err:
+                        return self.ok({"publishers": [], "error": str(err)})
+                if parts[1:] == ["sites"]:
+                    return self.ok(client_sites.for_party(conn, settings, int(query.get("party") or 0)))
+                if parts[1:] == ["problems"]:
+                    party = int(query.get("party") or 0)
+                    state = reading_state(party)                  # first: a list read after it is never older
+                    return self.ok(dict(problems.listing(conn, settings, party), **state))
                 if parts[1:] == ["todos"]:
                     party = int(query["party"]) if query.get("party") else None
                     return self.ok(cms_db.list_todos(conn, ours, party))
@@ -289,7 +356,8 @@ class Handler(BaseHTTPRequestHandler):
                     return self.ok(cms_db.list_parties(conn))
                 if len(parts) == 3 and parts[1] == "parties":
                     offset = max(0, int(query.get("offset", 0) or 0))
-                    party, emails = cms_db.party_emails(conn, int(parts[2]), PAGE, offset, query.get("reports") == "1")
+                    party, emails = cms_db.party_emails(conn, int(parts[2]), PAGE, offset, query.get("reports") == "1",
+                                                        query.get("excluded") == "1")
                     if not party:
                         return self.fail(404, "that one is no longer on the list")
                     return self.ok({"party": party, "emails": emails, "offset": offset, "page": PAGE})
@@ -300,7 +368,9 @@ class Handler(BaseHTTPRequestHandler):
                     return self.ok({"total": total, "domains": domains, "ignored": cms_db.ignored_domains(conn)})
                 if len(parts) == 3 and parts[1] == "emails":
                     email = cms_db.get_email(conn, int(parts[2]))
-                    return self.ok(email) if email else self.fail(404, "no such email")
+                    if not email:
+                        return self.fail(404, "no such email")
+                    return self.ok(dict(email, **translate.info(conn, email["id"], email["body"])))
             finally:
                 conn.close()
             return self.fail(404, "not found")
@@ -361,6 +431,12 @@ class Handler(BaseHTTPRequestHandler):
             if parts[1:] == ["todos", "stop"]:
                 _finding["stop"].set()
                 return self.ok({"asked": finding_running()})
+            if parts[1:] == ["problems", "find"]:
+                start_reading(settings, int(data["party"]))
+                return self.ok({"started": True})
+            if parts[1:] == ["problems", "stop"]:
+                _reading["stop"].set()
+                return self.ok({"asked": reading_running()})
             if parts[1:] == ["log", "clear"]:
                 if scan_running():
                     return self.fail(409, "a scan is writing to the log right now; clear it when it has finished")
@@ -386,6 +462,14 @@ class Handler(BaseHTTPRequestHandler):
                         return self.ok({"text": status.suggest(conn, settings, int(data["id"]))})
                     except RuntimeError as err:
                         return self.fail(503, str(err))
+                if parts[1:] == ["parties", "exclude"]:
+                    cms_db.exclude_email(conn, data["party"], data["email_id"], bool(data.get("exclude", True)))
+                    return self.ok({"saved": True})
+                if parts[1:] == ["mapping", "check"]:
+                    return self.ok(cms_db.check_mapping(conn))
+                if parts[1:] == ["translate"]:
+                    with _translating:                          # the second of two clicks finds the first one's result
+                        return self.ok(translate.translate(conn, settings, int(data["email_id"])))
                 if parts[1:] == ["parties", "add-match"]:
                     return self.ok({"id": cms_db.add_match(conn, data["id"], data["match"], ours)})
                 if parts[1:] == ["parties", "delete"]:
@@ -400,6 +484,9 @@ class Handler(BaseHTTPRequestHandler):
                 if parts[1:] == ["tags", "remove"]:
                     cms_db.remove_tag(conn, data["email_id"], data["tag_id"])
                     return self.ok({"removed": True})
+                if parts[1:] == ["problems", "change"]:
+                    problems.change(conn, data)
+                    return self.ok({"saved": True})
                 if parts[1:] == ["todos"]:
                     return self.ok({"id": cms_db.add_todo(conn, data.get("text"), data.get("due"),
                                                           bool(data.get("monthly")), data.get("kind") or "mine")})
