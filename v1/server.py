@@ -21,6 +21,8 @@
     GET  /api/todos/find?days=7     is AnythingLLM being asked, how far, and how many emails wait
     POST /api/todos/find            {"days": n}  starts asking;  POST /api/todos/stop  ends it
     POST /api/mapping/check         works the mapping of the held emails out again; totals and what changed since last time
+    GET  /api/unclassed             the last 20 emails that are on no company's list and are not reports
+    POST /api/unclassed/apply       {"email_ids", "kind": "client" | "ssp" | "other" | "report", "name"}
     GET  /api/publishers            the publishers of the billing lists (central_db), for the drop down under the cog
     GET  /api/sites?party=<id>      the sites of that client, live or ended (read only from central_db)
     GET  /api/problems?party=<id>   the problems kept for that one, and how many conversations wait to be read
@@ -361,6 +363,8 @@ class Handler(BaseHTTPRequestHandler):
                     if not party:
                         return self.fail(404, "that one is no longer on the list")
                     return self.ok({"party": party, "emails": emails, "offset": offset, "page": PAGE})
+                if parts[1:] == ["unclassed"]:
+                    return self.ok({"emails": cms_db.unclassed(conn, ours)})
                 if parts[1:] == ["reports"]:
                     return self.ok(cms_db.report_groups(conn, ours, settings["ticketSenders"]))
                 if parts[1:] == ["domains"]:
@@ -465,6 +469,11 @@ class Handler(BaseHTTPRequestHandler):
                 if parts[1:] == ["parties", "exclude"]:
                     cms_db.exclude_email(conn, data["party"], data["email_id"], bool(data.get("exclude", True)))
                     return self.ok({"saved": True})
+                if parts[1:] == ["unclassed", "apply"]:
+                    if data.get("kind") == "report":
+                        return self.ok(cms_db.mark_reports(conn, data.get("email_ids")))
+                    return self.ok({"added": cms_db.classify(conn, data.get("email_ids"), data.get("kind"),
+                                                             data.get("name"), ours)})
                 if parts[1:] == ["mapping", "check"]:
                     return self.ok(cms_db.check_mapping(conn))
                 if parts[1:] == ["translate"]:

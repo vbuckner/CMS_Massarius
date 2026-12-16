@@ -15,6 +15,8 @@
   --stripe-a: #1e2128; --stripe-b: #23262e;
   --grp-a: #221f2c; --grp-b: #1d2622;
   --code-bg: #2a2e37;
+  --from-base: #3a2816; --from-light: #6e4a1f; --from-edge: #8a6230;
+  --to-base: #2b2440; --to-light: #4f3f7e; --to-edge: #6a579c;
   color-scheme: dark;
 }
 
@@ -32,6 +34,8 @@
     --stripe-a: #1e2128; --stripe-b: #23262e;
     --grp-a: #221f2c; --grp-b: #1d2622;
     --code-bg: #2a2e37;
+    --from-base: #3a2816; --from-light: #6e4a1f; --from-edge: #8a6230;
+    --to-base: #2b2440; --to-light: #4f3f7e; --to-edge: #6a579c;
     color-scheme: dark;
   }
 }

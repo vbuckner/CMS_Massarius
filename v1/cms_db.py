@@ -716,6 +716,103 @@ def party_emails(conn, party_id, limit=100, offset=0, reports=False, excluded=Fa
     return party, emails
 
 
+# ---------------------------------------------------------------- emails on no company's list yet
+
+def _address_to_add(addresses, our_domains, skip):
+    """What would put this email on a list: the outside sender, else the first outside 'to', else 'cc' - its domain,
+    or the whole address at a public mail provider. '' when there is nothing outside (or only ignored domains)."""
+    order = {"from": 0, "to": 1, "cc": 2}
+    for _role, address, domain in sorted(addresses, key=lambda a: (order.get(a[0], 3), a[1])):
+        if domain in our_domains or domain in skip or address in skip or not DOMAIN.match(domain):
+            continue
+        return address if domain in PUBLIC_DOMAINS else domain
+    return ""
+
+
+def unclassed(conn, our_domains, limit=20, ids=None):
+    """The newest emails that are on no company's list and are not reports: what 'client / SSP / other / report' can
+    be put on. Each says in `match` which domain (or address) classing it would add. ids: only these."""
+    conn.commit()
+    cur = conn.cursor()
+    cur.execute("SELECT m.match_text FROM party_matches m")
+    owned = {r[0] for r in cur.fetchall()}
+    skip = set(ignored_domains(conn))
+    cur.execute("SELECT e.id, e.received_at, e.account, e.from_name, e.from_email, e.subject, "
+                "e.entry_id IS NOT NULL AS can_open, COALESCE(s.shape, '') <> '' AS can_report "
+                f"FROM emails e {REPORT_JOIN}WHERE e.duplicate_of IS NULL AND r.sender IS NULL "
+                "ORDER BY e.received_at DESC, e.id DESC")
+    rows = _rows(cur)
+    if ids is not None:
+        rows = [r for r in rows if r["id"] in ids]
+    out = []
+    for start in range(0, len(rows), 200):
+        chunk = rows[start:start + 200]
+        cur.execute(f"SELECT email_id, role, address, domain FROM email_addresses WHERE email_id IN "
+                    f"({','.join(['%s'] * len(chunk))})", [r["id"] for r in chunk])
+        found = {}
+        for email_id, role, address, domain in cur.fetchall():
+            found.setdefault(email_id, []).append((role, address, domain))
+        for r in chunk:
+            addresses = found.get(r["id"], [])
+            listed = any(key in owned for _role, address, domain in addresses
+                         for key in [address] + [".".join(domain.split(".")[i:]) for i in range(domain.count("."))])
+            match = "" if listed else _address_to_add(addresses, our_domains, skip)
+            if not match:
+                continue
+            r["match"] = match
+            r["direction"] = "from them" if any(a[0] == "from" and a[2] not in our_domains for a in addresses) \
+                else "to them"
+            r["can_open"], r["can_report"] = bool(r["can_open"]), bool(r["can_report"])
+            out.append(r)
+            if len(out) >= limit:
+                break
+        if len(out) >= limit:
+            break
+    tagged = tags_of(conn, [e["id"] for e in out])
+    for e in out:
+        e["tags"] = tagged.get(e["id"], [])
+    return out
+
+
+def classify(conn, email_ids, kind, name, our_domains):
+    """Put the address behind each of these emails on a company's list. name: an existing company (its type stays) or
+    a new one of this kind; empty: one company per address, named after it. Returns what was added."""
+    if kind not in KINDS:
+        raise ValueError(f"the type must be one of: {', '.join(KINDS)}")
+    ids = {int(i) for i in email_ids or []}
+    if not ids:
+        raise ValueError("tick at least one email")
+    matches = sorted({e["match"] for e in unclassed(conn, our_domains, limit=len(ids), ids=ids)})
+    if not matches:
+        raise ValueError("those are on a list already")
+    name = " ".join(str(name or "").split())[:120]
+    added = []
+    for match in matches:
+        label = name or (match if "@" in match else match.split(".")[0].capitalize())
+        party = next((p for p in list_parties(conn) if p["name"].lower() == label.lower()), None)
+        if party:
+            add_match(conn, party["id"], match, our_domains)
+        else:
+            save_party(conn, {"name": label, "kind": kind, "matches": [match]}, our_domains)
+        added.append({"name": party["name"] if party else label, "match": match, "new": party is None})
+    return added
+
+
+def mark_reports(conn, email_ids):
+    """'report' for these emails: their subject shape from their sender, so later ones too. Replies and forwards
+    cannot be reports and are counted in `skipped`."""
+    ids = sorted({int(i) for i in email_ids or []})
+    if not ids:
+        raise ValueError("tick at least one email")
+    cur = conn.cursor()
+    cur.execute(f"SELECT email_id, sender, shape FROM email_shapes WHERE shape <> '' AND email_id IN "
+                f"({','.join(['%s'] * len(ids))})", ids)
+    found = cur.fetchall()
+    for sender, shape in sorted({(r[1], r[2]) for r in found}):
+        set_report(conn, sender, shape, "report")
+    return {"marked": len(found), "skipped": len(ids) - len(found)}
+
+
 def exclude_email(conn, party_id, email_id, exclude=True):
     """'Not theirs': the email stays held, but is no longer on this company's list (exclude=False puts it back)."""
     cur = conn.cursor()

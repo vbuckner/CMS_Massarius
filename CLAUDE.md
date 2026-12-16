@@ -44,6 +44,8 @@ small steps unless told otherwise, and an entry in `changelog.md` for each.
 - The server reports `stale` when a `v1/*.py` changed after its start: tell the user to restart.
 - Sites (`client_sites.py`): central_db `lu_publishers` > `lu_subpub_to_pub` > `lu_site_to_subpub` > `lu_sites`; a link
   counts from start_date up to, not on, end_date. `parties.publisher_id`: NULL = same name, 0 = none.
+- "Not on your list" (Ask): `cms_db.unclassed` / `classify` / `mark_reports`. Classing an email never tags that one
+  email: it adds its outside domain (or address) to a company, or a report rule.
 - "Re-check the mapping" (`cms_db.check_mapping`, Scan tab): recomputes the mapping live and compares per company with
   the previous check kept in `mapping_check` (one row). It changes no mapping; the mapping is always live.
 - Translation (`translate.py`): the email's own text (not quoted mail, not the disclaimer) to English by AnythingLLM when

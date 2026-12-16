@@ -15,6 +15,8 @@
   --stripe-a: #ffffff; --stripe-b: #f3f4f6;          /* email list: two light greys, alternating rows */
   --grp-a: #f7f5fc; --grp-b: #f3f8f6;                /* summary groups: alternating slight tints */
   --code-bg: #f1f3f6;
+  --from-base: #fff0df; --from-light: #ffd29e; --from-edge: #f0b46a;     /* "from them": light orange */
+  --to-base: #f1ebfd; --to-light: #d5c3f8; --to-edge: #b9a0e8;           /* "to them": light purple */
   --toast-bg: #fff6bf; --toast-text: #b3261e; --toast-edge: #e0c860;   /* errors: the same in dark mode */
   color-scheme: light;
 }
@@ -325,8 +327,8 @@ fieldset label { display: block; margin: 2px 0; }
 .preview dd { margin: 0; overflow-wrap: anywhere; }
 .preview .body { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 360px; overflow: auto; font-size: 13px; border-top: 1px solid var(--line); padding-top: 8px; margin-top: 6px; }
 .dir { display: inline-block; padding: 0 7px; border-radius: 9px; font-size: 11px; white-space: nowrap; border: 1px solid var(--line); }
-.dir.in { background: var(--saved); }
-.dir.out { background: var(--chip-bg); }
+.dir.in { background: linear-gradient(90deg, var(--from-base), var(--from-light), var(--from-base)); border-color: var(--from-edge); }
+.dir.out { background: linear-gradient(90deg, var(--to-base), var(--to-light), var(--to-base)); border-color: var(--to-edge); }
 /* the Open in Outlook button: the purple of the menu */
 a.open {
   display: inline-block; padding: 2px 12px; border-radius: 6px; text-decoration: none; white-space: nowrap; font-weight: 600;
@@ -478,3 +480,9 @@ button#s-run:active:not(:disabled), button#s-map:active:not(:disabled) { transfo
 button#s-run:disabled, button#s-map:disabled { opacity: .55; cursor: default; }
 .mapping-result { font-size: 12px; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 8px 12px; }
 .mapping-result ul { margin: 4px 0 0; padding-left: 18px; max-height: 160px; overflow: auto; }
+
+/* the last 20 emails on no list */
+#unclassed { margin-bottom: 14px; }
+#unclassed p { margin: 6px 0; font-size: 12px; }
+#unclassed p.said { font-size: 13px; color: var(--text); }
+#unclassed .bulk input[type=text] { min-width: 260px; }

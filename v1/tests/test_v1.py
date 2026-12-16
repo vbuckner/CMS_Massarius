@@ -704,6 +704,15 @@ class ServerTests(Base):
             todo.LocalLLM = real
             drop_central(self.conn)
 
+    def test_unclassed_over_the_page(self):
+        cms_db.save_emails(self.conn, [fake(1, from_email="bo@shop.test", subject="Question")])
+        emails = self.call("/api/unclassed")[1]["emails"]
+        self.assertEqual([e["match"] for e in emails], ["shop.test"])
+        status_, got = self.call("/api/unclassed/apply", {"email_ids": [emails[0]["id"]], "kind": "client", "name": ""})
+        self.assertEqual((status_, got["added"][0]["name"]), (200, "Shop"))
+        self.assertEqual(self.call("/api/unclassed")[1]["emails"], [])
+        self.assertEqual(self.call("/api/unclassed/apply", {"email_ids": [], "kind": "report"})[0], 400)
+
     def test_mapping_check_over_the_page(self):
         cms_db.save_emails(self.conn, [fake(1, from_email="ana@mobkoi.com")])
         self.call("/api/parties", {"name": "Mobkoi", "matches": ["mobkoi.com"]})
@@ -1053,6 +1062,62 @@ class ExcludeTests(Base):
         self.assertEqual(len(self.emails()), 2)
         cms_db.delete_party(self.conn, self.party)
         self.assertEqual(self.count("SELECT COUNT(*) FROM party_excludes"), 0)
+
+
+class UnclassedTests(Base):
+    def setUp(self):
+        super().setUp()
+        rows = [fake(1, from_email="ana@mobkoi.com"),                                       # on a list already
+                fake(2, from_email="bo@shop.test", subject="Question"),
+                fake(3, from_email="me@massarius.com", to="Cy <cy@mail.newco.test>"),       # sent by us
+                fake(4, from_email="di@gmail.com", subject="Hello"),                        # a public provider
+                fake(5, from_email="me@massarius.com", to="Vera <vera@massarius.com>"),     # nobody outside
+                fake(6, from_email="x@noise.test"),                                         # an ignored domain
+                fake(7, from_email="bo@shop.test", subject="RE: Question"),
+                fake(8, from_email="rep@stats.test", subject="Daily report 01 Dec 2026")]
+        cms_db.save_emails(self.conn, rows)
+        cms_db.save_party(self.conn, {"name": "Mobkoi", "kind": "ssp", "matches": ["mobkoi.com"]}, OURS)
+        cms_db.set_ignored(self.conn, "noise.test", True, OURS)
+
+    def found(self, **more):
+        return {e["match"]: e for e in cms_db.unclassed(self.conn, OURS, **more)}
+
+    def test_what_is_listed(self):
+        emails = cms_db.unclassed(self.conn, OURS)
+        self.assertEqual(sorted(e["match"] for e in emails),
+                         ["di@gmail.com", "mail.newco.test", "shop.test", "shop.test", "stats.test"])
+        self.assertEqual(self.found()["mail.newco.test"]["direction"], "to them")
+        self.assertEqual(self.found()["di@gmail.com"]["direction"], "from them")
+        self.assertEqual(len(cms_db.unclassed(self.conn, OURS, limit=2)), 2)
+        times = [e["received_at"] for e in emails]
+        self.assertEqual(times, sorted(times, reverse=True))
+
+    def test_new_company_existing_company_and_one_per_address(self):
+        ids = {e["match"]: e["id"] for e in cms_db.unclassed(self.conn, OURS)}
+        added = cms_db.classify(self.conn, [ids["shop.test"]], "client", "The Shop", OURS)
+        self.assertEqual(added, [{"name": "The Shop", "match": "shop.test", "new": True}])
+        self.assertNotIn("shop.test", self.found())                     # both of its emails left the list
+        added = cms_db.classify(self.conn, [ids["mail.newco.test"]], "client", "mobkoi", OURS)
+        self.assertEqual(added, [{"name": "Mobkoi", "match": "mail.newco.test", "new": False}])
+        parties = {p["name"]: p for p in cms_db.list_parties(self.conn)}
+        self.assertEqual((parties["Mobkoi"]["kind"], parties["The Shop"]["kind"]), ("ssp", "client"))
+        added = cms_db.classify(self.conn, [ids["di@gmail.com"], ids["stats.test"]], "other", "", OURS)
+        self.assertEqual([(a["name"], a["match"]) for a in added], [("di@gmail.com", "di@gmail.com"), ("Stats", "stats.test")])
+        self.assertEqual(cms_db.unclassed(self.conn, OURS), [])
+        with self.assertRaises(ValueError):
+            cms_db.classify(self.conn, [ids["stats.test"]], "other", "", OURS)     # on a list by now
+        with self.assertRaises(ValueError):
+            cms_db.classify(self.conn, [], "other", "", OURS)
+        with self.assertRaises(ValueError):
+            cms_db.classify(self.conn, [1], "friend", "", OURS)
+
+    def test_report(self):
+        ids = {e["subject"]: e["id"] for e in cms_db.unclassed(self.conn, OURS)}
+        got = cms_db.mark_reports(self.conn, [ids["Daily report 01 Dec 2026"], ids["RE: Question"]])
+        self.assertEqual(got, {"marked": 1, "skipped": 1})
+        self.assertNotIn("stats.test", self.found())
+        with self.assertRaises(ValueError):
+            cms_db.mark_reports(self.conn, [])
 
 
 class MappingCheckTests(Base):

@@ -90,6 +90,7 @@ async function loadInfo() {
     + `. ${info.parties} on your list.`;
   $("#todo-tab-n").textContent = String(info.suggested);
   $("#todo-tab-n").hidden = !info.suggested;
+  if ($("#unclassed").open) loadUnclassed();
   if (!state.daysSet) { state.daysSet = true; $("#t-days").value = info.todoDays; }
   const warn = $("#s-warn");
   warn.hidden = !info.elevated;
@@ -100,6 +101,72 @@ async function loadInfo() {
       el("label", {}, el("input", { type: "checkbox", value: m, checked: true }), " " + m)));
   }
 }
+
+// ------------------------------------------------ emails on no list yet: tick, then client / SSP / other / report
+async function loadUnclassed(said) {
+  const box = $("#u-box");
+  const data = await api("/api/unclassed").catch((err) => { box.replaceChildren(notLoaded(err)); return null; });
+  if (!data) return;
+  const parties = await api("/api/parties").catch(() => []);
+  const emails = data.emails;
+  $("#u-n").textContent = String(emails.length);
+  const all = el("input", { type: "checkbox", title: "Select / deselect them all" });
+  const boxes = emails.map(() => el("input", { type: "checkbox", title: "Select" }));
+  const kind = el("select", { title: "What the ticked ones are" }, ["client", "ssp", "other", "report"].map((k) => el("option", { value: k }, k)));
+  const name = el("input", { type: "text", list: "u-names", maxlength: "120", placeholder: "company (empty: one per address)", autocomplete: "off" });
+  const count = el("b", {});
+  const picked = () => emails.filter((e, i) => boxes[i].checked);
+  const apply = el("button", { type: "button", class: "primary" }, "Apply");
+  const bar = el("div", { class: "bulk", hidden: true }, count, kind, name, el("datalist", { id: "u-names" }, parties.map((p) => el("option", { value: p.name }))), apply);
+  const draw = () => {
+    const n = picked().length;
+    all.checked = n > 0 && n === emails.length;
+    all.indeterminate = n > 0 && n < emails.length;
+    bar.hidden = !n;
+    count.textContent = `${n} selected`;
+    name.hidden = kind.value === "report";
+  };
+  kind.addEventListener("change", draw);
+  all.addEventListener("change", () => { boxes.forEach((b) => { b.checked = all.checked; }); draw(); });
+  apply.addEventListener("click", async () => {
+    apply.disabled = true;
+    try {
+      const r = await api("/api/unclassed/apply", { email_ids: picked().map((e) => e.id), kind: kind.value, name: name.value.trim() });
+      const done = r.added
+        ? "Added " + r.added.map((a) => `${a.match} to ${a.name}${a.new ? " (new)" : ""}`).join(", ") + "."
+        : `Marked ${r.marked} as report.` + (r.skipped ? ` ${r.skipped} left: a reply or forward cannot be a report.` : "");
+      state.unclassedSaid = done;
+      await loadInfo();                 // this reloads the list below as well
+      ask();
+      if (state.party) showParty(state.party, state.offset);
+    } catch (err) { showError(err); apply.disabled = false; }
+  });
+  const rows = emails.map((e, i) => {
+    boxes[i].addEventListener("change", draw);
+    const pickCell = el("td", { class: "pick" }, boxes[i]);
+    pickCell.addEventListener("click", (ev) => ev.stopPropagation());
+    const row = el("tr", { class: "clickable", title: "Show the text" },
+      pickCell,
+      el("td", { class: "when" }, short(e.received_at)),
+      el("td", {}, el("span", { class: "dir " + (e.direction === "from them" ? "in" : "out") }, e.direction)),
+      el("td", { title: e.from_email || "" }, e.from_name || e.from_email || ""),
+      el("td", {}, e.subject || "(no subject)"),
+      el("td", { class: "acct" }, e.match),
+      el("td", {}, e.can_open ? el("a", { class: "open", href: "/open/" + e.id, target: "_blank", rel: "noopener",
+        title: "Open in Outlook (Outlook marks it as read)", onclick: (ev) => ev.stopPropagation() }, "Open") : null));
+    row.addEventListener("click", () => togglePreview(row, e.id));
+    return row;
+  });
+  box.replaceChildren(
+    state.unclassedSaid ? el("p", { class: "said" }, state.unclassedSaid) : "",
+    emails.length ? el("div", {}, bar, el("div", { class: "scroll" }, el("table", { class: "list emails-table" },
+      el("thead", {}, el("tr", {}, el("th", { class: "pick" }, all), ["Date", "", "From", "Subject", "Will add", ""].map((h) => el("th", {}, h)))),
+      el("tbody", {}, rows)))) : el("p", { class: "muted later" }, "Every held email is on a list or is a report."));
+}
+$("#unclassed").addEventListener("toggle", () => {
+  if ($("#unclassed").open) loadUnclassed();
+  else state.unclassedSaid = "";
+});
 
 // ------------------------------------------------ ask
 let asked = 0, typing = null;

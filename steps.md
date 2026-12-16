@@ -22,7 +22,7 @@ restrictions
       python server.py
       (page: http://127.0.0.1:8770)
 
-version: v 1.0.8
+version: v 1.0.9
 
 How this file is laid out: newest requests first, then what is still open (grouped by subject), then the goals,
 then what was done earlier (older at the bottom).
@@ -30,6 +30,23 @@ then what was done earlier (older at the bottom).
 ==================================================================================================================
 1. NEWEST REQUESTS (newest first)
 ==================================================================================================================
+
+v 1.0.9
+
+- ✓ ask
+  - ✓ from them (label) change background colour to light orange; gradient lighter to lght to lighter orange
+  - ✓ to them (label) change background colour to light purple; gradient lighter to lght to lighter purple
+    - note: in every email list; 'copied to them' is purple too.
+  - ✓ option to list the last 20 emails, not classed as client, ssp, other, nor report.
+    - ✓ select via tick
+    - ✓ apply client/ssp/other/report
+    - note: on the Ask tab, the folded line 'Not on your list: the last 20 emails'. Tick, choose client / ssp / other /
+      report, Apply. Client / ssp / other add the address shown under 'Will add' to a company (the sender's domain, or
+      for your own emails the outside recipient's; the whole address for gmail and the like), so ALL emails of that
+      address then show under it. Type a company name (an existing one keeps its own type), or leave it empty for one
+      new company per address, named after it - rename under the cog. Report marks that subject from that sender,
+      later ones too; a reply or forward cannot be a report. Emails with nobody outside Massarius, and domains you set
+      to 'Ignore', are not listed. A wrong one: remove the domain under the cog.
 
 v 1.0.8
 

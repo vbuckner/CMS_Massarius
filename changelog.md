@@ -2,6 +2,12 @@
 
 Newest first. One entry per version (the `version:` line in steps.md). Up to v 0.0.14: see `v0/changelog.md`.
 
+## v 1.0.9 (2026-12-16)
+- Ask: 'Not on your list: the last 20 emails' - emails on no company's list and not reports. Tick some and class them
+  client / SSP / other (adds the sender's domain to a company, new or existing) or report.
+- The direction labels have gradients: light orange for 'from them', light purple for 'to them' / 'copied to them'
+  (dimmer in dark mode).
+
 ## v 1.0.8 (2026-12-15)
 - Scan tab: a 'Re-check the mapping' button (light green) right of 'Scan now', which is now a darker blue; same lean
   and light band as the menu buttons. It works the email -> company mapping out again from the emails held and shows
