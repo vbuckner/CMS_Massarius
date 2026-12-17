@@ -22,6 +22,11 @@
     POST /api/todos/find            {"days": n}  starts asking;  POST /api/todos/stop  ends it
     POST /api/mapping/check         works the mapping of the held emails out again; totals and what changed since last time
     GET  /api/translator            which of the downloaded models translates (for the info pop-up on Scan)
+    GET  /api/find?q=&not_party=    emails with the text in From, To, Cc or Subject (the second half of a search)
+    GET  /api/translations          the background translating: running, how many left, about how long
+    POST /api/translations/start | /api/translations/stop
+    GET  /api/systemmail            Teams / Azure / ticket emails with no company yet, with the ones they name
+    POST /api/systemmail/assign     {"email_ids", "party"}  |  /api/systemmail/skip {"email_ids"}
     GET  /api/unclassed             the last 20 emails that are on no company's list and are not reports
     POST /api/unclassed/apply       {"email_ids", "kind": "client" | "ssp" | "other" | "report", "name"}
     GET  /api/publishers            the publishers of the billing lists (central_db), for the drop down under the cog
@@ -60,6 +65,7 @@ import cms_db
 import diagnose
 import problems
 import status
+import system_mail
 import todo
 import translate
 
@@ -131,6 +137,58 @@ def stop_scan(conn, force=False):
         raise RuntimeError("this scan was not started from this server, so it cannot be forced from here: it ends "
                            "after the email it is on, or end it in Task Scheduler (CMS Massarius scan)")
     return {"asked": 0, "closed": len(runs)}
+
+
+# "Translate to English" on the Scan tab: everything held that is not English, in the background
+_english = {"thread": None, "stop": threading.Event(), "total": 0, "handled": 0, "done": 0, "model": "", "message": "",
+            "started": 0.0}
+SECONDS_EACH = 8                                    # the guess before the first one is done
+
+
+def english_running():
+    thread = _english["thread"]
+    return thread is not None and thread.is_alive()
+
+
+def translate_all(settings):
+    def say(text):
+        _english["message"] = text.strip()
+
+    try:
+        conn = cms_db.connect(settings)
+        try:
+            cms_db.ensure_tables(conn)
+            translate.translate_new(conn, settings, None, say=say, stop=_english["stop"].is_set,
+                                    progress=_english.update, lock=_translating)
+        finally:
+            conn.close()
+    except RuntimeError as err:
+        say(str(err))
+    except Exception as err:
+        say(diagnose.explain(err)["summary"])
+
+
+def start_translating(settings):
+    with _lock:
+        if english_running():
+            raise RuntimeError("they are already being translated")
+        _english["stop"].clear()
+        _english.update(total=0, handled=0, done=0, model="", message="", started=time.time())
+        _english["thread"] = threading.Thread(target=translate_all, args=(settings,), daemon=True)
+        _english["thread"].start()
+
+
+def translating_state(conn, settings):
+    state = {k: _english[k] for k in ("total", "handled", "done", "model", "message")}
+    state["running"] = english_running()
+    if state["running"]:
+        state["left"] = state["total"] - state["handled"] if state["total"] else None
+        each = (time.time() - _english["started"]) / state["handled"] if state["handled"] else SECONDS_EACH
+        state["seconds_left"] = None if state["left"] is None else int(each * state["left"])
+    else:
+        state["left"] = len(translate.waiting(conn))
+        state["seconds_left"] = state["left"] * SECONDS_EACH
+    return state
 
 
 def finding_running():
@@ -327,6 +385,7 @@ class Handler(BaseHTTPRequestHandler):
                 ours = settings["ourDomains"]
                 if parts[1:] == ["info"]:
                     return self.ok(dict(cms_db.totals(conn), version=RUNNING_VERSION, stale=code_stamp() > STARTED,
+                                        toAssign=len(system_mail.waiting_ids(conn, settings)),
                                         mailboxes=settings["mailboxes"],
                                         days=settings["days"], kinds=cms_db.KINDS, elevated=diagnose.is_elevated(),
                                         adminFix=diagnose.ADMIN_FIX, folder=str(cms_db.ROOT),
@@ -366,8 +425,14 @@ class Handler(BaseHTTPRequestHandler):
                     return self.ok({"party": party, "emails": emails, "offset": offset, "page": PAGE})
                 if parts[1:] == ["translator"]:
                     return self.ok(translate.in_use(settings))
+                if parts[1:] == ["systemmail"]:
+                    return self.ok(system_mail.waiting(conn, settings))
                 if parts[1:] == ["unclassed"]:
-                    return self.ok({"emails": cms_db.unclassed(conn, ours)})
+                    return self.ok({"emails": cms_db.unclassed(conn, ours, text=query.get("q", ""))})
+                if parts[1:] == ["find"]:
+                    return self.ok(cms_db.find_text(conn, ours, query.get("q", ""), int(query.get("not_party") or 0)))
+                if parts[1:] == ["translations"]:
+                    return self.ok(translating_state(conn, settings))
                 if parts[1:] == ["reports"]:
                     return self.ok(cms_db.report_groups(conn, ours, settings["ticketSenders"]))
                 if parts[1:] == ["domains"]:
@@ -459,7 +524,9 @@ class Handler(BaseHTTPRequestHandler):
                 if parts[1:] == ["scan", "stop"]:
                     return self.ok(stop_scan(conn, bool(data.get("force"))))
                 if parts[1:] == ["parties"]:
-                    return self.ok({"id": cms_db.save_party(conn, data, ours)})
+                    saved = cms_db.save_party(conn, data, ours)
+                    system_mail.match(conn, settings)           # your list changed: look for the names again
+                    return self.ok({"id": saved})
                 if parts[1:] == ["parties", "status"]:
                     cms_db.set_status(conn, data["id"], data.get("text"), data.get("by") or "you")
                     return self.ok({"saved": True})
@@ -475,17 +542,32 @@ class Handler(BaseHTTPRequestHandler):
                 if parts[1:] == ["unclassed", "apply"]:
                     if data.get("kind") == "report":
                         return self.ok(cms_db.mark_reports(conn, data.get("email_ids")))
-                    return self.ok({"added": cms_db.classify(conn, data.get("email_ids"), data.get("kind"),
-                                                             data.get("name"), ours)})
+                    added = cms_db.classify(conn, data.get("email_ids"), data.get("kind"), data.get("name"), ours)
+                    system_mail.match(conn, settings)
+                    return self.ok({"added": added})
+                if parts[1:] == ["translations", "start"]:
+                    start_translating(settings)
+                    return self.ok({"started": True})
+                if parts[1:] == ["translations", "stop"]:
+                    _english["stop"].set()
+                    return self.ok({"stopping": True})
+                if parts[1:] == ["systemmail", "assign"]:
+                    return self.ok(system_mail.assign(conn, data.get("email_ids"), data.get("party")))
+                if parts[1:] == ["systemmail", "skip"]:
+                    return self.ok(system_mail.skip(conn, data.get("email_ids")))
                 if parts[1:] == ["mapping", "check"]:
+                    system_mail.match(conn, settings)
                     return self.ok(cms_db.check_mapping(conn))
                 if parts[1:] == ["translate"]:
                     with _translating:                          # the second of two clicks finds the first one's result
                         return self.ok(translate.translate(conn, settings, int(data["email_id"])))
                 if parts[1:] == ["parties", "add-match"]:
-                    return self.ok({"id": cms_db.add_match(conn, data["id"], data["match"], ours)})
+                    saved = cms_db.add_match(conn, data["id"], data["match"], ours)
+                    system_mail.match(conn, settings)
+                    return self.ok({"id": saved})
                 if parts[1:] == ["parties", "delete"]:
                     cms_db.delete_party(conn, data["id"])
+                    system_mail.match(conn, settings)
                     return self.ok({"deleted": True})
                 if parts[1:] == ["reports"]:
                     cms_db.set_report(conn, data["sender"], data["shape"], data.get("status"))
@@ -530,6 +612,15 @@ def main():
     if diagnose.is_elevated():
         print("\nWARNING: this cmd runs as administrator, so scans started from the page cannot reach Outlook.\n"
               + diagnose.ADMIN_FIX + "\n")
+    try:
+        conn = cms_db.connect(settings)                 # the name matching, for the emails already held
+        try:
+            cms_db.ensure_tables(conn)
+            system_mail.match(conn, settings)
+        finally:
+            conn.close()
+    except Exception as err:
+        print("Teams / Azure emails not matched yet: " + diagnose.explain(err)["summary"])
     try:
         server.serve_forever()
     except KeyboardInterrupt:

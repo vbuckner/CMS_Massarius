@@ -2,6 +2,16 @@
 
 Newest first. One entry per version (the `version:` line in steps.md). Up to v 0.0.14: see `v0/changelog.md`.
 
+## v 1.0.13 (2026-12-17)
+- Teams, Azure and ticket emails are put on a company by the name in them; the unclear ones are picked on Ask. Microsoft
+  and zendesk.com domains cannot be added to a company.
+
+## v 1.0.12 (2026-12-17)
+- Ask: a search also lists every email with the text in From, To, Cc or Subject, after the matching companies; 'Not on
+  your list' shows the latest 20 with that text.
+- Scan tab: 'Translate to English' translates everything waiting, in the background, with Stop, a spinner, the number
+  left and the time; next to 'Days back' the most you can ask for (365) and how many days are already stored.
+
 ## v 1.0.11 (2026-12-17)
 - Emails show where they are as coloured labels - me (green), finance (purple), billing (orange), one above the other -
   in the email lists and on the email a to-do came from.

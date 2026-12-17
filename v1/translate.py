@@ -8,6 +8,7 @@ there is used (a Gemma 4B, else a Qwen 4B, else a Qwen 8B), with "thinking" off.
 AnythingLLM workspace is asked, as before. Only the email's own text is translated (not the earlier messages quoted under it, not a disclaimer), cut at
 LIMIT characters. English is recognised by word lists, because the model does not reliably answer "already English".
 Nothing here prints text: only counts."""
+import contextlib
 import json
 import re
 import time
@@ -137,8 +138,8 @@ def ask_translation(candidates, text):
     raise RuntimeError(f"not translated: {reason}. Is AnythingLLM running?")
 
 
-def waiting(conn, days):
-    """The ids of the emails of the last `days` days that are not English and have no translation yet, newest first.
+def waiting(conn, days=None):
+    """The ids of the emails of the last `days` days (None: all held) that are not English and have no translation yet, newest first.
     Reports and the domains you ignore are left out."""
     conn.commit()
     ignored = cms_db.ignored_domains(conn)
@@ -146,7 +147,8 @@ def waiting(conn, days):
     cur.execute(f"SELECT e.id, e.from_email, LEFT(e.body, 20000) FROM emails e {cms_db.REPORT_JOIN}"
                 "LEFT JOIN email_translations t ON t.email_id = e.id "
                 "WHERE e.duplicate_of IS NULL AND r.sender IS NULL AND t.email_id IS NULL AND e.received_at >= %s "
-                "ORDER BY e.received_at DESC, e.id DESC", (datetime.now() - timedelta(days=int(days)),))
+                "ORDER BY e.received_at DESC, e.id DESC",
+                (datetime(1970, 1, 1) if days is None else datetime.now() - timedelta(days=int(days)),))
     out = []
     for email_id, sender, body in cur.fetchall():
         domain = (sender or "").rsplit("@", 1)[-1].lower()
@@ -157,8 +159,10 @@ def waiting(conn, days):
     return out
 
 
-def translate_new(conn, settings, days, say, stop=lambda: False, candidates=None):
-    """After a scan. Counts only in the lines it says. Gives up after three failures in a row."""
+def translate_new(conn, settings, days, say, stop=lambda: False, candidates=None, progress=lambda _now: None,
+                  lock=None):
+    """After a scan (days), or for everything held that waits (days None). Counts only in the lines it says. Gives up
+    after three failures in a row. progress: {"total", "handled", "done", "model"} after each email."""
     ids = waiting(conn, days)
     if not ids:
         say("translations: nothing new that is not English")
@@ -166,16 +170,19 @@ def translate_new(conn, settings, days, say, stop=lambda: False, candidates=None
     candidates = candidates or translators(settings)
     say(f"translations: {len(ids)} email(s) not in English, with {candidates[0][0]}")
     done, failed, started, last = 0, 0, time.time(), ""
+    progress({"total": len(ids), "handled": 0, "done": 0, "model": candidates[0][0]})
     for n, email_id in enumerate(ids, 1):
         if stop():
             break
         try:
-            translate(conn, settings, email_id, candidates=candidates)
+            with lock or contextlib.nullcontext():
+                translate(conn, settings, email_id, candidates=candidates)
             done, failed = done + 1, 0
         except (RuntimeError, ValueError) as err:
             failed, last = failed + 1, str(err)
             if failed >= 3:
                 break
+        progress({"total": len(ids), "handled": n, "done": done, "model": candidates[0][0]})
         if n % 5 == 0 and n < len(ids):
             say(f"  {n} of {len(ids)} done")
     say(f"translations: {done} of {len(ids)} translated to English in {int(time.time() - started)} s"

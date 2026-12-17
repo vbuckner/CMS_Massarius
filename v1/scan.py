@@ -21,6 +21,7 @@ import attachments
 import cms_db
 import diagnose
 import outlook_reader
+import system_mail
 import todo
 import translate
 
@@ -85,6 +86,18 @@ def suggest_todos(conn, settings, days, stop):
         say(f"to-dos: not looked for - {err}")
     except Exception as err:
         say(f"to-dos: not looked for - {diagnose.explain(err)['summary']}")
+
+
+def match_system_mail(conn, settings):
+    """Teams / Azure / ticket emails are put on a company by name. Never makes the scan fail."""
+    try:
+        step("matching Teams / Azure emails by name")
+        got = system_mail.match(conn, settings)
+        if got["system"]:
+            say(f"Teams / Azure / ticket emails: {got['system']} held, {got['by_name']} matched by name, "
+                f"{got['waiting']} waiting for you")
+    except Exception as err:
+        say(f"Teams / Azure emails: not matched - {diagnose.explain(err)['summary']}")
 
 
 def translate_after(conn, settings, days, stop):
@@ -161,6 +174,7 @@ def run(args, settings):
         if conn is not None:
             step("marking emails seen in more than one mailbox (MySQL)")
             cms_db.mark_duplicates(conn)
+            match_system_mail(conn, settings)
             if settings.get("todoAfterScan") and not stop(now=True):
                 suggest_todos(conn, settings, days, stop)
             if settings.get("translateAfterScan") and not stop(now=True):

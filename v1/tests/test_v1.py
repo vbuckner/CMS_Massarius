@@ -26,6 +26,7 @@ import outlook_reader  # noqa: E402
 import problems  # noqa: E402
 import scan  # noqa: E402
 import server  # noqa: E402
+import system_mail  # noqa: E402
 import todo  # noqa: E402
 import translate  # noqa: E402
 
@@ -705,6 +706,29 @@ class ServerTests(Base):
             todo.LocalLLM = real
             drop_central(self.conn)
 
+    def test_find_and_translating_in_the_background_over_the_page(self):
+        row = fake(1, from_email="bo@shop.test", subject="Vraag")
+        row["body"] = DUTCH
+        cms_db.save_emails(self.conn, [row])
+        self.assertEqual(self.call("/api/find?q=vraag")[1]["total"], 1)
+        self.assertEqual(len(self.call("/api/unclassed?q=nothing")[1]["emails"]), 0)
+        state = self.call("/api/translations")[1]
+        self.assertEqual((state["running"], state["left"]), (False, 1))
+        llm = FakeTranslator()
+        real, todo.LocalLLM = todo.LocalLLM, lambda _settings: llm
+        try:
+            self.assertEqual(self.call("/api/translations/start", {})[0], 200)
+            for _ in range(100):
+                state = self.call("/api/translations")[1]
+                if not state["running"]:
+                    break
+                time.sleep(0.05)
+        finally:
+            todo.LocalLLM = real
+        self.assertEqual((state["running"], state["left"], len(llm.asked)), (False, 0, 1))
+        self.assertIn("1 of 1", state["message"])
+        self.assertEqual(self.call("/api/translations/stop", {})[0], 200)
+
     def test_unclassed_over_the_page(self):
         cms_db.save_emails(self.conn, [fake(1, from_email="bo@shop.test", subject="Question")])
         emails = self.call("/api/unclassed")[1]["emails"]
@@ -1192,6 +1216,43 @@ class UnclassedTests(Base):
             cms_db.mark_reports(self.conn, [])
 
 
+class FindTests(Base):
+    def setUp(self):
+        super().setUp()
+        cms_db.save_emails(self.conn, [
+            fake(1, from_email="ana@mobkoi.com", subject="Invoice 2026-90"),
+            fake(2, from_email="bo@shop.test", subject="Question", to="Me <me@massarius.com>"),
+            fake(3, from_email="me@massarius.com", to="Cy Invoice <cy@newco.test>", subject="Hello"),
+            fake(4, from_email="me@massarius.com", cc="invoices@massarius.com", subject="Internal"),
+            fake(5, from_email="rep@stats.test", subject="Invoice report 01 Dec 2026")])
+        self.mob = cms_db.save_party(self.conn, {"name": "Mobkoi", "matches": ["mobkoi.com"]}, OURS)
+        cms_db.set_report(self.conn, "rep@stats.test", cms_db.subject_shape("Invoice report 01 Dec 2026"), "report")
+
+    def found(self, text, **more):
+        return cms_db.find_text(self.conn, OURS, text, **more)
+
+    def test_from_to_cc_and_subject_without_reports(self):
+        got = self.found("invoice")
+        self.assertEqual((got["total"], [e["subject"] for e in got["emails"]]),
+                         (3, ["Internal", "Hello", "Invoice 2026-90"]))
+        by = {e["subject"]: e for e in got["emails"]}
+        self.assertEqual((by["Invoice 2026-90"]["parties"], by["Invoice 2026-90"]["direction"]), (["Mobkoi"], "from them"))
+        self.assertEqual((by["Hello"]["direction"], by["Internal"]["direction"]), ("to them", "internal"))
+        self.assertEqual(self.found("shop.test")["total"], 1)
+        self.assertEqual(self.found("INVOICE", limit=1)["total"], 3)
+        self.assertEqual(len(self.found("invoice", limit=1)["emails"]), 1)
+
+    def test_the_shown_company_is_left_out_and_odd_text(self):
+        self.assertEqual([e["subject"] for e in self.found("invoice", not_party=self.mob)["emails"]], ["Internal", "Hello"])
+        for text in ("", "i", "100%", "_", "x' OR 1=1 --"):
+            self.assertEqual(self.found(text)["total"], 0, text)
+
+    def test_the_latest_not_on_your_list_follow_the_text(self):
+        self.assertEqual([e["match"] for e in cms_db.unclassed(self.conn, OURS, text="invoice")], ["newco.test"])
+        self.assertEqual(sorted(e["match"] for e in cms_db.unclassed(self.conn, OURS)), ["newco.test", "shop.test"])
+        self.assertEqual(cms_db.unclassed(self.conn, OURS, text="nothing like it"), [])
+
+
 class MappingCheckTests(Base):
     def test_check_and_what_changed(self):
         cms_db.save_emails(self.conn, [fake(1, from_email="ana@mobkoi.com"), fake(2, from_email="bo@shop.test"),
@@ -1331,6 +1392,83 @@ class CopyTests(Base):
         self.assertEqual(copy_from_v0.copy_tags(self.conn, SOURCE_DB, emails=True), (0, 3))      # the rejected one not
         self.assertEqual(copy_from_v0.copy_tags(self.conn, SOURCE_DB, emails=True), (0, 0))      # safe to run again
         self.assertEqual(sorted(t["emails"] for t in cms_db.list_tags(self.conn)), [0, 1, 2])
+
+
+class SystemMailTests(unittest.TestCase):
+    """Teams / Azure / ticket notifications: matched by name, else picked by hand."""
+
+    def setUp(self):
+        self.conn = cms_db.connect(SETTINGS)
+        empty_tables(self.conn)
+        self.ours = set(SETTINGS["ourDomains"])
+        self.shop = cms_db.save_party(self.conn, {"name": "Bigshop", "kind": "client", "matches": ["bigshop.test"]}, self.ours)
+        self.ssp = cms_db.save_party(self.conn, {"name": "Adplace", "kind": "ssp", "matches": ["adplace.test"]}, self.ours)
+
+    def tearDown(self):
+        empty_tables(self.conn)
+        self.conn.close()
+
+    def save(self, n, sender, subject, body="nothing here", name="Azure DevOps"):
+        row = fake(n, from_email=sender, to="Me <me@massarius.com>", subject=subject)
+        row["from_name"], row["body"] = name, body
+        cms_db.save_emails(self.conn, [row])
+        cur = self.conn.cursor()
+        cur.execute("SELECT MAX(id) FROM emails")
+        return cur.fetchone()[0]
+
+    def names(self, party_id):
+        return sorted(e["subject"] for e in cms_db.party_emails(self.conn, party_id)[1])
+
+    def test_one_name_assigns_several_or_none_wait(self):
+        azure = "azuredevops@microsoft.com"
+        self.save(1, azure, "Bug 12: tags missing on Bigshop")
+        self.save(2, "noreply@email.teams.microsoft.com", "Pat sent a message", "about adplace.test today", "Pat in Teams")
+        both = self.save(3, azure, "Bigshop and Adplace mismatch")
+        none = self.save(4, azure, "Build failed")
+        self.save(5, "pat@elsewhere.test", "Bigshop question", name="Pat")          # a person: by address only
+        got = system_mail.match(self.conn, SETTINGS)
+        self.assertEqual((got["system"], got["by_name"], got["waiting"]), (4, 2, 2))
+        self.assertEqual(self.names(self.shop), ["Bug 12: tags missing on Bigshop"])
+        self.assertEqual(self.names(self.ssp), ["Pat sent a message"])
+        email = cms_db.party_emails(self.conn, self.shop)[1][0]
+        self.assertEqual((email["direction"], email["via"][0]["role"]), ("about them", "name"))
+        self.assertIn("in the subject", email["via"][0]["address"])
+        waiting = system_mail.waiting(self.conn, SETTINGS)
+        self.assertEqual({e["id"]: [c["name"] for c in e["candidates"]] for e in waiting["emails"]},
+                         {both: ["Adplace", "Bigshop"], none: []})
+        counts = {p["name"]: p["emails"] for p in cms_db.list_parties(self.conn)}
+        self.assertEqual(counts, {"Adplace": 1, "Bigshop": 1})
+
+    def test_a_name_inside_a_link_does_not_count(self):
+        self.save(1, "azuredevops@microsoft.com", "Build failed",
+                  "open https://links.test/bigshop/app or www.adplace.test/get now")
+        self.assertEqual(system_mail.match(self.conn, SETTINGS), {"system": 1, "by_name": 0, "waiting": 1})
+
+    def test_pick_by_hand_skip_and_not_theirs(self):
+        azure = "azuredevops@microsoft.com"
+        first, second = self.save(1, azure, "Build failed"), self.save(2, azure, "Release 4")
+        named = self.save(3, azure, "Bigshop tags")
+        system_mail.match(self.conn, SETTINGS)
+        system_mail.assign(self.conn, [first], self.ssp)
+        system_mail.skip(self.conn, [second])
+        system_mail.match(self.conn, SETTINGS)                      # working it out again keeps your choices
+        self.assertEqual(self.names(self.ssp), ["Build failed"])
+        self.assertEqual(system_mail.waiting(self.conn, SETTINGS)["total"], 0)
+        self.assertEqual(cms_db.unclassed(self.conn, self.ours), [])
+        cms_db.exclude_email(self.conn, self.shop, named, True)
+        system_mail.match(self.conn, SETTINGS)
+        self.assertEqual(self.names(self.shop), [])
+        self.assertEqual([e["id"] for e in system_mail.waiting(self.conn, SETTINGS)["emails"]], [named])
+        system_mail.assign(self.conn, [named], self.shop)           # picking it again puts it back
+        self.assertEqual(self.names(self.shop), ["Bigshop tags"])
+
+    def test_system_senders_are_never_a_company_address(self):
+        for match in ("microsoft.com", "email.teams.microsoft.com", "azuredevops@microsoft.com", "zendesk.com"):
+            with self.assertRaises(ValueError):
+                cms_db.add_match(self.conn, self.shop, match, self.ours)
+        cms_db.add_match(self.conn, self.shop, "pat.lee@microsoft.com", self.ours)      # a real person is fine
+        self.save(1, "azuredevops@microsoft.com", "Build failed")
+        self.assertEqual(cms_db.unclassed(self.conn, self.ours), [])
 
 
 if __name__ == "__main__":

@@ -63,7 +63,7 @@ function showTab(name) {
   if (name === "todo") { loadTodos(); pollFinding(); }
   if (name === "settings") showSub(state.sub);
   if (name === "reports") loadReportGroups();
-  if (name === "scan") { pollScan(); loadChecks(); }
+  if (name === "scan") { pollScan(); loadChecks(); pollEnglish(); }
   if (name === "ask") { ask(); if (state.party) showParty(state.party, state.offset); }
 }
 document.querySelectorAll(".tabs button").forEach((b) => b.addEventListener("click", () => {
@@ -91,7 +91,12 @@ async function loadInfo() {
   $("#todo-tab-n").textContent = String(info.suggested);
   $("#todo-tab-n").hidden = !info.suggested;
   if ($("#unclassed").open) loadUnclassed();
+  $("#m-n").textContent = String(info.toAssign || 0);
+  $("#systemmail").hidden = !info.toAssign && !$("#systemmail").open;
+  if ($("#systemmail").open) loadSystemMail();
   if (!state.daysSet) { state.daysSet = true; $("#t-days").value = info.todoDays; }
+  const back = info.oldest ? Math.ceil((Date.now() - new Date(String(info.oldest).replace(" ", "T"))) / 86400000) : 0;
+  $("#s-daysmax").textContent = "up to 365" + (back > 0 ? ` · already stored: the last ${back} days` : "");
   const warn = $("#s-warn");
   warn.hidden = !info.elevated;
   if (info.elevated) warn.textContent = "Scans from this page cannot reach Outlook: the server was started from an administrator cmd. " + info.adminFix;
@@ -102,11 +107,75 @@ async function loadInfo() {
   }
 }
 
+// ------------------------------------------------ Teams / Azure emails that name no company, or several
+async function loadSystemMail() {
+  const box = $("#m-box");
+  const data = await api("/api/systemmail").catch((err) => { box.replaceChildren(notLoaded(err)); return null; });
+  if (!data) return;
+  const parties = (await api("/api/parties").catch(() => [])).slice().sort((a, b) => a.name.localeCompare(b.name));
+  const emails = data.emails;
+  const all = el("input", { type: "checkbox", title: "Select / deselect them all" });
+  const boxes = emails.map(() => el("input", { type: "checkbox", title: "Select" }));
+  const pick = el("select", { title: "Whose the ticked ones are" }, el("option", { value: "" }, "pick a company..."),
+    parties.map((p) => el("option", { value: String(p.id) }, p.name)));
+  const count = el("b", {});
+  const picked = () => emails.filter((e, i) => boxes[i].checked);
+  const send = async (path, body) => {
+    try {
+      await api(path, body);
+      await loadInfo();                 // this reloads the list here as well
+      ask();
+      if (state.party) showParty(state.party, state.offset);
+    } catch (err) { showError(err); }
+  };
+  const bar = el("div", { class: "bulk", hidden: true }, count, pick,
+    el("button", { type: "button", class: "primary", onclick: () => {
+      if (!pick.value) return showError(new Error("Pick a company first."));
+      send("/api/systemmail/assign", { email_ids: picked().map((e) => e.id), party: Number(pick.value) });
+    } }, "Assign"),
+    el("button", { type: "button", title: "They belong to nobody on your list: stop asking", onclick: () =>
+      send("/api/systemmail/skip", { email_ids: picked().map((e) => e.id) }) }, "None of them"));
+  const draw = () => {
+    const n = picked().length;
+    all.checked = n > 0 && n === emails.length;
+    all.indeterminate = n > 0 && n < emails.length;
+    bar.hidden = !n;
+    count.textContent = `${n} selected`;
+  };
+  all.addEventListener("change", () => { boxes.forEach((b) => { b.checked = all.checked; }); draw(); });
+  const rows = emails.map((e, i) => {
+    boxes[i].addEventListener("change", draw);
+    const pickCell = el("td", { class: "pick" }, boxes[i]);
+    pickCell.addEventListener("click", (ev) => ev.stopPropagation());
+    const named = el("td", {}, e.candidates.length ? e.candidates.map((c) => el("button", { type: "button", class: "small",
+      title: "It names " + c.name + " (" + c.why + "): assign it", onclick: (ev) => { ev.stopPropagation(); send("/api/systemmail/assign", { email_ids: [e.id], party: c.id }); } }, c.name))
+      : el("span", { class: "muted" }, "nobody"));
+    const row = el("tr", { class: "clickable", title: "Show the text" },
+      pickCell,
+      el("td", { class: "when" }, short(e.received_at)),
+      el("td", {}, el("span", { class: "dir" }, e.kind)),
+      el("td", {}, e.subject || "(no subject)"),
+      named,
+      el("td", { class: "acct" }, boxLabels(e)),
+      el("td", {}, e.can_open ? el("a", { class: "open", href: "/open/" + e.id, target: "_blank", rel: "noopener",
+        title: "Open in Outlook (Outlook marks it as read)", onclick: (ev) => ev.stopPropagation() }, "Open") : null));
+    row.addEventListener("click", () => togglePreview(row, e.id));
+    return row;
+  });
+  box.replaceChildren(
+    data.total > emails.length ? el("p", { class: "muted later" }, `The latest ${emails.length} of ${data.total}.`) : "",
+    emails.length ? el("div", {}, bar, el("div", { class: "scroll" }, el("table", { class: "list emails-table" },
+      el("thead", {}, el("tr", {}, el("th", { class: "pick" }, all), ["Date", "", "Subject", "Names", "Mailbox", ""].map((h) => el("th", {}, h)))),
+      el("tbody", {}, rows)))) : el("p", { class: "muted later" }, "None waiting."));
+}
+$("#systemmail").addEventListener("toggle", () => { if ($("#systemmail").open) loadSystemMail(); });
+
 // ------------------------------------------------ emails on no list yet: tick, then client / SSP / other / report
 async function loadUnclassed(said) {
-  const box = $("#u-box");
-  const data = await api("/api/unclassed").catch((err) => { box.replaceChildren(notLoaded(err)); return null; });
-  if (!data) return;
+  const box = $("#u-box"), q = $("#q").value.trim();
+  const data = await api("/api/unclassed?q=" + encodeURIComponent(q)).catch((err) => { box.replaceChildren(notLoaded(err)); return null; });
+  if (!data || q !== $("#q").value.trim()) return;              // the search box moved on
+  $("#u-q").textContent = q ? ` with "${q}"` : "";
   const parties = await api("/api/parties").catch(() => []);
   const emails = data.emails;
   $("#u-n").textContent = String(emails.length);
@@ -162,12 +231,47 @@ async function loadUnclassed(said) {
     state.unclassedSaid ? el("p", { class: "said" }, state.unclassedSaid) : "",
     emails.length ? el("div", {}, bar, el("div", { class: "scroll" }, el("table", { class: "list emails-table" },
       el("thead", {}, el("tr", {}, el("th", { class: "pick" }, all), ["Date", "", "From", "Subject", "Mailbox", "Will add", ""].map((h) => el("th", {}, h)))),
-      el("tbody", {}, rows)))) : el("p", { class: "muted later" }, "Every held email is on a list or is a report."));
+      el("tbody", {}, rows)))) : el("p", { class: "muted later" }, q ? `None of the unlisted emails has "${q}" in From, To, Cc or Subject.`
+      : "Every held email is on a list or is a report."));
 }
 $("#unclassed").addEventListener("toggle", () => {
   if ($("#unclassed").open) loadUnclassed();
   else state.unclassedSaid = "";
 });
+
+// the second half of a search: emails with the text in From, To, Cc or Subject (the company's own are shown above)
+let searched = 0;
+async function findText() {
+  const q = $("#q").value.trim(), box = $("#ask-search"), mine = ++searched;
+  if (q.length < 2) { box.replaceChildren(); return; }
+  const shown = state.party;
+  const data = await api(`/api/find?q=${encodeURIComponent(q)}&not_party=${shown || 0}`)
+    .catch((err) => { box.replaceChildren(notLoaded(err)); return null; });
+  if (!data || mine !== searched) return;
+  const name = $("#ask-found .party.active")?.firstChild?.textContent;
+  const rows = data.emails.map((e) => {
+    const row = el("tr", { class: "clickable", title: "Show the text" },
+      el("td", { class: "when" }, short(e.received_at)),
+      el("td", {}, el("span", { class: "dir " + (e.direction === "from them" ? "in from-them" : e.direction === "to them" ? "out to-them" : "out") }, e.direction)),
+      el("td", { title: e.from_email || "" }, e.from_name || e.from_email || ""),
+      el("td", {}, e.subject || "(no subject)"),
+      el("td", {}, e.parties.map((p) => el("span", { class: "dir" }, p))),
+      el("td", { class: "acct" }, boxLabels(e)),
+      el("td", {}, e.can_open ? el("a", { class: "open", href: "/open/" + e.id, target: "_blank", rel: "noopener",
+        title: "Open in Outlook (Outlook marks it as read)", onclick: (ev) => ev.stopPropagation() }, "Open") : null));
+    row.addEventListener("click", () => togglePreview(row, e.id));
+    return row;
+  });
+  const fold = el("details", { class: "grp" },
+    el("summary", {}, `${shown ? "Other emails" : "Emails"} with "${q}" in From, To, Cc or Subject`, el("span", { class: "n" }, String(data.total))),
+    shown && name ? el("p", { class: "muted later" }, `Those on ${name}'s list are above.`) : "",
+    data.total > data.emails.length ? el("p", { class: "muted later" }, `The latest ${data.emails.length} of ${data.total}.`) : "",
+    rows.length ? el("div", { class: "scroll" }, el("table", { class: "list emails-table" },
+      el("thead", {}, el("tr", {}, ["Date", "", "From", "Subject", "Company", "Mailbox", ""].map((h) => el("th", {}, h)))),
+      el("tbody", {}, rows))) : el("p", { class: "muted later" }, "No email has it."));
+  fold.open = true;
+  box.replaceChildren(fold);
+}
 
 // ------------------------------------------------ ask
 let asked = 0, typing = null;
@@ -177,7 +281,12 @@ async function ask() {
     let found;
     if (text) found = await api("/api/search?q=" + encodeURIComponent(text));
     else found = { parties: await api("/api/parties"), domains: [] };
-    if (mine === asked) renderFound(text, found);
+    if (mine === asked) {
+      renderFound(text, found);
+      if (text || $("#unclassed").open) loadUnclassed();
+      else { $("#u-q").textContent = ""; $("#u-n").textContent = ""; }
+      findText();
+    }
   } catch (err) {
     if (mine === asked) $("#ask-found").replaceChildren(notLoaded(err));
   }
@@ -215,7 +324,7 @@ function renderFound(text, found) {
       found.domains.map((d) => domainAdder(d, () => { loadInfo(); ask(); }))));
   }
   if (!parts.length) {
-    parts.push(el("p", { class: "muted" }, text ? `Nothing found for "${text}" on your list or in the held emails' domains.`
+    parts.push(el("p", { class: "muted" }, text ? `No company on your list, and no domain in the held emails, is called "${text}".`
       : "Your list is empty: add SSPs and clients under the cog (SSPs & clients), or type a name here."));
   }
   $("#ask-found").replaceChildren(...parts);
@@ -238,6 +347,7 @@ async function showParty(id, offset = 0) {
     history.replaceState(null, "", "#party=" + id);
     document.querySelectorAll("#ask-found .party").forEach((b) => b.classList.toggle("active", Number(b.dataset.id) === id));
     renderParty(data);
+    findText();
   } catch (err) {
     state.party = null;
     $("#ask-result").replaceChildren(notLoaded(err));
@@ -315,12 +425,17 @@ function tagCell(e) {
 function viaNote(e) {
   const via = e.via || [];
   if (!via.length) return null;
-  return el("div", { class: "also", title: "These addresses on the email are why it is on this list" },
-    "via " + via.slice(0, 2).map((v) => `${v.role}: ${v.address}`).join(", ") + (via.length > 2 ? ` +${via.length - 2}` : ""));
+  return el("div", { class: "also", title: "Why it is on this list: an address on it, a name found in it, or your pick" },
+    via.slice(0, 2).map((v) => v.role === "you" ? "picked by you" : v.role === "name" ? `named: ${v.address}`
+      : `via ${v.role}: ${v.address}`).join(", ") + (via.length > 2 ? ` +${via.length - 2}` : ""));
 }
 
 // where an email is: me (green), finance (purple), billing (orange); one above the other when it is in more than one
 const BOXES = [["me", (name) => name.includes("@")], ["finance", (name) => /finance/i.test(name)], ["billing", (name) => /billing/i.test(name)]];
+
+function dirClass(direction) {
+  return "dir " + (direction === "from them" ? "in from-them" : direction === "to them" || direction === "copied to them" ? "out to-them" : "out");
+}
 
 function boxLabels(e) {
   const names = [...new Set([e.account, ...String(e.also_in || "").split("; ")].filter(Boolean))];
@@ -376,7 +491,7 @@ function emailTable(emails, opts = {}) {
     const row = el("tr", { class: "clickable", title: "Show the text" },
       pickCell,
       el("td", { class: "when" }, short(e.received_at)),
-      el("td", {}, el("span", { class: "dir " + (e.direction === "from them" ? "in from-them" : "out to-them") }, e.direction), viaNote(e)),
+      el("td", {}, el("span", { class: dirClass(e.direction) }, e.direction), viaNote(e)),
       el("td", { title: e.from_email || "" }, e.from_name || e.from_email || ""),
       el("td", {}, e.subject || "(no subject)", e.attachment_count ? el("span", { class: "muted" }, ` (${e.attachment_count} attached)`) : null),
       tags,
@@ -1186,6 +1301,35 @@ $("#s-run").addEventListener("click", async () => {
   const mailboxes = [...document.querySelectorAll("#s-boxes input:checked")].map((i) => i.value);
   try { await api("/api/scan", { mailboxes, days: Number($("#s-days").value) }); pollScan(); } catch (err) { showError(err); }
 });
+// "Translate to English": runs in the server, the page stays usable; only this line is refreshed
+let englishTimer = null;
+function howLong(seconds) {
+  if (seconds < 60) return "under a minute";
+  const minutes = Math.round(seconds / 60);
+  return minutes < 60 ? `about ${minutes} min` : `about ${Math.floor(minutes / 60)} h ${minutes % 60} min`;
+}
+async function pollEnglish() {
+  clearTimeout(englishTimer);
+  const s = await api("/api/translations").catch(() => null);
+  if (!s) return;
+  spinner($("#x-spinner"), s.running);
+  $("#x-stop").hidden = !s.running;
+  $("#x-run").disabled = s.running || !s.left;
+  const n = (x) => x.toLocaleString();
+  $("#x-state").textContent = s.running
+    ? (s.left === null ? "looking for the ones to translate..." : `${n(s.left)} of ${n(s.total)} left, ${howLong(s.seconds_left)}`)
+    : (s.message ? s.message + ". " : "") + (s.left ? `${n(s.left)} email(s) not in English are waiting, ${howLong(s.seconds_left)}.` : "Nothing is waiting to be translated.");
+  if (s.running) englishTimer = setTimeout(pollEnglish, 2000);
+}
+$("#x-run").addEventListener("click", async () => {
+  $("#x-run").disabled = true;
+  try { await api("/api/translations/start", {}); } catch (err) { showError(err); }
+  pollEnglish();
+});
+$("#x-stop").addEventListener("click", async () => {
+  try { await api("/api/translations/stop", {}); $("#x-state").textContent = "stopping after this email..."; } catch (err) { showError(err); }
+});
+
 // the i next to Scan: what a scan does and which model translates
 $("#s-info").addEventListener("click", async (e) => {
   const pop = $("#s-info-pop");

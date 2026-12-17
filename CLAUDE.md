@@ -54,7 +54,11 @@ small steps unless told otherwise, and an entry in `changelog.md` for each.
   4B, Qwen 8B) and turn thinking off; the workspace is the fallback. Kept in `email_translations` with the model.
   Tests point `lemonadeUrl` at a dead port: never let them reach the real engine.
 - "Not theirs": `party_excludes` (party, email) leaves an email out of that company's list, counts, problems and
-  to-do chips; a match is still by address only. Keep `party_excludes` and `email_translations` if data is cleared.
+  to-do chips. Keep `party_excludes` and `email_translations` if data is cleared.
+- A match is by address, except Teams / Azure / ticket notifications (`cms_db.system_kind`), which `system_mail.match`
+  matches by name (links ignored; exactly one company, else the user picks). `party_includes` how 'name' is recomputed
+  each time; how 'you' and `assign_skips` are the user's choices: keep them if data is cleared. Anything that lists a
+  company's emails must go through `cms_db._belonging` / `_parties_of`, not `party_matches` alone.
 - Problems (`problems.py`): one conversation at a time (first email, else whole; then "is it over?"). Asking for both
   in one question got solved ones wrong; after changing a prompt, re-test on made-up conversations with known answers.
   `problems` is kept (state none = read, nothing wrong; removed = the user's no). by_whom 'you' is never overwritten.

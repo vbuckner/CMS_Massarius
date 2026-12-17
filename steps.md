@@ -22,7 +22,7 @@ restrictions
       python server.py
       (page: http://127.0.0.1:8770)
 
-version: v 1.0.11
+version: v 1.0.13
 
 How this file is laid out: newest requests first, then what is still open (grouped by subject), then the goals,
 then what was done earlier (older at the bottom).
@@ -30,6 +30,40 @@ then what was done earlier (older at the bottom).
 ==================================================================================================================
 1. NEWEST REQUESTS (newest first)
 ==================================================================================================================
+
+v 1.0.13
+
+- ✓ Teams and Azure emails about clients or SSPs: assign them properly (asked in chat)
+  - note: they come from Microsoft / Zendesk, so the address says nothing. One that names exactly one company (its
+    name, its domain's name or one of its sites, in the subject, else in the text; links do not count) is put on that
+    company's list, shown as 'named: ...'. The others wait on Ask under 'Teams / Azure / ticket emails to assign':
+    click a name, or tick and Assign, or 'None of them'. 'Not theirs' takes a wrong one off again.
+  - note: a Microsoft or zendesk.com domain can no longer be added to a company (a person there by full address can).
+  - note: redone after a scan, after your list changes, on 'Re-check the mapping' and when the server starts.
+
+v 1.0.12
+
+- ✓ ask
+  - ✓ when I search
+    - ✓ initially use the filtered/labeled emails
+    - ✓ secondly search emails (from, to, cc), subject for the text entered
+    - ✓ adjust the latest 20 to be the latest 20 using the filter
+    - note: typing shows first the companies on your list that match (and their emails, as before), then 'Emails with
+      ... in From, To, Cc or Subject': every held email with that text (the latest 50, with the total), without the ones
+      of the company already shown and without reports, each with its company and mailbox labels. 'Not on your list'
+      now holds the latest 20 that have the text.
+- ✓ scan
+  - ✓ next to days back, show max days
+    - note: 'up to 365 · already stored: the last N days'. 365 is how far back a scan can be asked to go.
+  - ✓ add a button to run the english conversions
+    - ✓ shouldnt interrupt the page usage
+    - ✓ run in background
+    - ✓ spinner like the others whilst running
+    - ✓ show the number of emails left to be converted and approx time.....
+    - note: 'Translate to English' on the Scan tab does every held email that is not English and not yet translated
+      (not reports, not ignored domains), newest first, with a Stop. It runs in the server: you can use the page, but
+      closing the server ends it (press it again to carry on - done ones are kept). The time starts as a guess of 8
+      seconds each, then follows the real speed. Running to-dos or problems at the same time slows both (two models).
 
 v 1.0.11
 
@@ -428,11 +462,3 @@ v 1.0.4
     - ✓ if there is a virus in a pdf, or other attachment, is the scanner reliant on outlook stopping these?
       - ✓ answer: yes, plus Windows Defender checking each file as it is written. The scanner has no virus check of its own:
         it saves only pdf / excel / picture files, marks them 'from the internet' and never opens or runs them.
-
-
-- ask
-  - when I search 
-    - initially use the filtered/labeled emails
-    - secondly search emails (from, to, cc), subject for the text entered
-    - adjust the latest 20 to be the latest 20 using the filter
-    - 

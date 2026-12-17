@@ -42,8 +42,15 @@
     <input id="q" class="ask-box" type="search" autocomplete="off" placeholder="Ask about an SSP, publisher or client...">
     <p id="ask-hint" class="muted"></p>
     <div id="ask-found" class="found"></div>
+    <details id="systemmail" class="grp alt" hidden>
+      <summary>Teams / Azure / ticket emails to assign <span id="m-n" class="n"></span></summary>
+      <p class="muted">These come from the system, not from the company they are about. One that names exactly one company
+        (in the subject or the text) is put on its list by itself. These name none, or more than one: say whose they are.
+        Only the email is assigned - no address is added to the company.</p>
+      <div id="m-box"></div>
+    </details>
     <details id="unclassed" class="grp alt">
-      <summary>Not on your list: the last 20 emails <span id="u-n" class="n"></span></summary>
+      <summary>Not on your list: the latest 20 emails<span id="u-q"></span> <span id="u-n" class="n"></span></summary>
       <p class="muted">Emails that are not a client's, SSP's or anyone's on your list, and not reports. Tick some and say
         what they are. Client / SSP / other adds the address under <b>Will add</b> to that company, so all its emails
         then show there; leave the name empty to make one company per address. Report keeps emails with that subject
@@ -51,6 +58,7 @@
       <div id="u-box"></div>
     </details>
     <div id="ask-result"></div>
+    <div id="ask-search"></div>
   </section>
 
   <!-- To-do -->
@@ -119,7 +127,7 @@
       <div class="scan-row">
         <fieldset class="boxes"><legend>Mailboxes</legend><div id="s-boxes"></div></fieldset>
         <div class="scan-controls">
-          <label>Days back <input id="s-days" type="number" min="1" max="365" value="1"></label>
+          <label>Days back <input id="s-days" type="number" min="1" max="365" value="1"> <span id="s-daysmax" class="muted">up to 365</span></label>
           <div class="buttons">
             <button id="s-run" class="primary">Scan now</button>
             <button id="s-map" type="button" title="Works out again, from the emails already held, which company each one belongs to (nothing is read from Outlook)">Re-check the mapping</button>
@@ -129,10 +137,17 @@
           <p class="muted">Reads the ticked mailboxes in Outlook (read only). Emails are linked to your list by their
             addresses; the new ones that look like requests then get to-do suggestions from AnythingLLM on this PC.
             <b>Stop</b> ends the scan after the email it is on and keeps what has been read.</p>
+          <div class="english-row">
+            <button id="x-run" type="button" title="Translate every held email that is not English, in the background">Translate to English</button>
+            <button id="x-stop" class="stop" type="button" hidden>Stop</button>
+            <span id="x-spinner" class="rainbow-spinner" hidden title="Translating..."><span class="spin-ring"><i></i><i></i><i></i><i></i><i></i><i></i><i></i></span></span>
+            <span id="x-state" class="muted"></span>
+          </div>
           <div id="s-info-pop" class="scan-info" hidden>
             <p><b>A scan</b> reads the ticked mailboxes, links the emails to your list, asks for to-do suggestions, and
               then translates the new emails that are not English, so that opening one shows the English at once.
-              <b>Stop</b> also ends the translating.</p>
+              <b>Stop</b> also ends the translating. <b>Translate to English</b> does every held email that still waits, in
+              the background, while you carry on.</p>
             <p><b>The model that translates</b> is the first of these that is downloaded: a Gemma 4B, else a Qwen 4B,
               else a Qwen 8B. Now: <b id="s-model">...</b></p>
             <p>Other models can be downloaded and installed in AnythingLLM (Settings &gt; AI Providers &gt; LLM). A

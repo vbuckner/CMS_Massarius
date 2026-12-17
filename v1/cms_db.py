@@ -239,6 +239,20 @@ TABLES = {
   id         TINYINT UNSIGNED NOT NULL PRIMARY KEY COMMENT 'always 1: the last check only',
   checked_on DATETIME NOT NULL,
   data       MEDIUMTEXT NOT NULL COMMENT 'json: the totals and the emails per company at that time'""",
+    "party_includes": """
+  party_id   INT UNSIGNED NOT NULL,
+  email_id   BIGINT UNSIGNED NOT NULL,
+  how        VARCHAR(4)   NOT NULL COMMENT 'name: found by system_mail.match, you: picked by hand',
+  why        VARCHAR(200) NOT NULL DEFAULT '',
+  created_on DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (party_id, email_id),
+  KEY ix_email (email_id),
+  CONSTRAINT fk_includes_party FOREIGN KEY (party_id) REFERENCES parties (id) ON DELETE CASCADE,
+  CONSTRAINT fk_includes_email FOREIGN KEY (email_id) REFERENCES emails (id) ON DELETE CASCADE""",
+    "assign_skips": """
+  email_id   BIGINT UNSIGNED NOT NULL PRIMARY KEY COMMENT 'a notification you said belongs to none of them',
+  created_on DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  CONSTRAINT fk_skips_email FOREIGN KEY (email_id) REFERENCES emails (id) ON DELETE CASCADE""",
     "party_excludes": """
   party_id   INT UNSIGNED NOT NULL,
   email_id   BIGINT UNSIGNED NOT NULL,
@@ -515,6 +529,38 @@ def set_report(conn, sender, shape, status):
 DOMAIN = re.compile(r"^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)+$")
 
 
+# Teams, Azure and ticket notifications: their address is the system's, not the company's (see system_mail.py)
+MICROSOFT = ("microsoft.com", "visualstudio.com", "azure.com", "office365.com", "office.com", "microsoftonline.com",
+             "sharepointonline.com")
+MACHINE = re.compile(r"azure|devops|teams|no-?reply|notification")
+
+
+def _microsoft(domain):
+    return any(domain == d or domain.endswith("." + d) for d in MICROSOFT)
+
+
+def system_kind(sender, name, ticket_senders=()):
+    """"Teams", "Azure", "Zendesk", "Ticket" or "" for this sender."""
+    sender, name = str(sender or "").strip().lower(), str(name or "").strip().lower()
+    local, _at, domain = sender.rpartition("@")
+    if name.endswith("in teams") or "microsoft teams" in name or (_microsoft(domain) and "teams" in sender):
+        return "Teams"
+    if "azure devops" in name or domain.endswith("visualstudio.com") or (
+            _microsoft(domain) and ("azure" in sender or "devops" in sender)):
+        return "Azure"
+    if domain == "zendesk.com" or domain.endswith(".zendesk.com"):
+        return "Zendesk"
+    return "Ticket" if is_ticket(sender, ticket_senders) else ""
+
+
+def is_system_match(match):
+    """A domain or address that must not be put on a company: every notification from it would land there."""
+    local, at, domain = str(match or "").strip().lower().lstrip("@").rpartition("@")
+    if at:
+        return _microsoft(domain) and bool(MACHINE.search(local))
+    return _microsoft(domain) or domain == "zendesk.com"
+
+
 def clean_match(text, our_domains):
     """'@Mobkoi.com ' -> 'mobkoi.com'; a full address stays an address. ValueError with the reason when unusable."""
     match = (text or "").strip().lower().lstrip("@")
@@ -583,6 +629,13 @@ def check_mapping(conn):
             "changed": sorted(changed, key=lambda c: c["name"].lower())}
 
 
+def _belonging(party_id, matches):
+    """A table "m(id)" of the emails of a company - by an address on them, or assigned to it - and its arguments."""
+    where, args = _where(matches)
+    return (f"(SELECT a.email_id AS id FROM email_addresses a WHERE {where} "
+            "UNION SELECT i.email_id FROM party_includes i WHERE i.party_id = %s) m", args + [party_id])
+
+
 def list_parties(conn, ids=None):
     """The parties by name, each with its matches, number of emails and the latest one; reports are counted
     apart (reports, last_report)."""
@@ -596,12 +649,12 @@ def list_parties(conn, ids=None):
         matches.setdefault(party_id, []).append(match)
     for p in parties:
         p["matches"] = matches.get(p["id"], [])
-        where, args = _where(p["matches"])
+        theirs, args = _belonging(p["id"], p["matches"])
         cur.execute("SELECT COUNT(DISTINCT IF(r.sender IS NULL, e.id, NULL)), "
                     "MAX(IF(r.sender IS NULL, e.received_at, NULL)), "
                     "COUNT(DISTINCT IF(r.sender IS NULL, NULL, e.id)), MAX(IF(r.sender IS NULL, NULL, e.received_at)) "
-                    f"FROM email_addresses a JOIN emails e ON e.id = a.email_id {REPORT_JOIN}"
-                    f"WHERE e.duplicate_of IS NULL AND {where} AND NOT EXISTS "
+                    f"FROM {theirs} JOIN emails e ON e.id = m.id {REPORT_JOIN}"
+                    "WHERE e.duplicate_of IS NULL AND NOT EXISTS "
                     "(SELECT 1 FROM party_excludes x WHERE x.party_id = %s AND x.email_id = e.id)", args + [p["id"]])
         p["emails"], p["last"], p["reports"], p["last_report"] = cur.fetchone()
         cur.execute("SELECT COUNT(*) FROM party_excludes WHERE party_id = %s", (p["id"],))
@@ -623,6 +676,13 @@ def save_party(conn, data, our_domains):
     publisher = data.get("publisher_id")
     publisher = None if publisher in (None, "") else int(publisher)
     cur = conn.cursor()
+    cur.execute("SELECT match_text FROM party_matches")
+    saved = {r[0] for r in cur.fetchall()}              # already there: left alone, so the company can still be edited
+    for match in matches:
+        if match not in saved and is_system_match(match):
+            raise ValueError(f"{match} is where Teams / Azure / ticket notifications come from: adding it would put all of "
+                             "them on this one. Assign those under 'Teams / Azure / ticket emails to assign' on Ask instead "
+                             "(a real person there can be added by their full address)")
     try:
         if data.get("id"):
             party_id = int(data["id"])
@@ -693,16 +753,16 @@ def party_emails(conn, party_id, limit=100, offset=0, reports=False, excluded=Fa
         return None, []
     party = found[0]
     where, args = _where(party["matches"])
+    theirs, their_args = _belonging(party["id"], party["matches"])
     cur = conn.cursor()
     cur.execute("SELECT e.id, e.received_at, e.account, e.also_in, e.from_name, e.from_email, e.subject, "
-                "e.attachment_count, e.entry_id IS NOT NULL AS can_open, "
-                "MAX(a.role = 'from') AS is_from, MAX(a.role = 'to') AS is_to "
-                f"FROM email_addresses a JOIN emails e ON e.id = a.email_id {REPORT_JOIN}"
+                "e.attachment_count, e.entry_id IS NOT NULL AS can_open "
+                f"FROM {theirs} JOIN emails e ON e.id = m.id {REPORT_JOIN}"
                 "LEFT JOIN party_excludes x ON x.party_id = %s AND x.email_id = e.id "
                 f"WHERE e.duplicate_of IS NULL AND {'x.email_id IS NOT NULL' if excluded else 'x.email_id IS NULL'} "
-                f"AND {'TRUE' if excluded else 'r.sender IS ' + ('NOT ' if reports else '') + 'NULL'} AND {where} "
-                "GROUP BY e.id ORDER BY e.received_at DESC, e.id DESC LIMIT %s OFFSET %s",
-                [party["id"]] + args + [int(limit), int(offset)])
+                f"AND {'TRUE' if excluded else 'r.sender IS ' + ('NOT ' if reports else '') + 'NULL'} "
+                "ORDER BY e.received_at DESC, e.id DESC LIMIT %s OFFSET %s",
+                their_args + [party["id"], int(limit), int(offset)])
     emails = _rows(cur)
     tagged = tags_of(conn, [e["id"] for e in emails])
     via = {}
@@ -712,11 +772,17 @@ def party_emails(conn, party_id, limit=100, offset=0, reports=False, excluded=Fa
                     [e["id"] for e in emails] + args)
         for email_id, role, address in cur.fetchall():
             via.setdefault(email_id, []).append({"role": role, "address": address})
+        cur.execute(f"SELECT email_id, how, why FROM party_includes WHERE party_id = %s AND email_id IN "
+                    f"({','.join(['%s'] * len(emails))})", [party["id"]] + [e["id"] for e in emails])
+        assigned = {email_id: {"role": how, "address": why} for email_id, how, why in cur.fetchall()}
+        for email_id, found_by in assigned.items():
+            via.setdefault(email_id, [found_by])                # only said when no address put it there
     for e in emails:
         e["via"] = via.get(e["id"], [])
         e["tags"] = tagged.get(e["id"], [])
-        is_from, is_to = e.pop("is_from"), e.pop("is_to")
-        e["direction"] = "from them" if is_from else "to them" if is_to else "copied to them"
+        roles = {v["role"] for v in e["via"]}
+        e["direction"] = ("from them" if "from" in roles else "to them" if "to" in roles else
+                          "copied to them" if "cc" in roles else "about them")
         e["can_open"] = bool(e["can_open"])
     return party, emails
 
@@ -728,24 +794,79 @@ def _address_to_add(addresses, our_domains, skip):
     or the whole address at a public mail provider. '' when there is nothing outside (or only ignored domains)."""
     order = {"from": 0, "to": 1, "cc": 2}
     for _role, address, domain in sorted(addresses, key=lambda a: (order.get(a[0], 3), a[1])):
-        if domain in our_domains or domain in skip or address in skip or not DOMAIN.match(domain):
+        if domain in our_domains or domain in skip or address in skip or not DOMAIN.match(domain)                 or is_system_match(address) or is_system_match(domain):
             continue
         return address if domain in PUBLIC_DOMAINS else domain
     return ""
 
 
-def unclassed(conn, our_domains, limit=20, ids=None):
+def _text_where(text):
+    """SQL on emails (alias e) for "the text is in From, To, Cc or Subject"; ('TRUE', []) without a text."""
+    text = " ".join(str(text or "").split())
+    if not text:
+        return "TRUE", []
+    like = "%" + text.replace("\\", "\\\\").replace("%", r"\%").replace("_", r"\_") + "%"
+    return ("(e.subject LIKE %s OR e.from_name LIKE %s OR e.from_email LIKE %s OR e.to_recipients LIKE %s "
+            "OR e.cc_recipients LIKE %s OR EXISTS (SELECT 1 FROM email_addresses t WHERE t.email_id = e.id "
+            "AND t.address LIKE %s))", [like] * 6)
+
+
+def find_text(conn, our_domains, text, not_party=None, limit=50):
+    """The second half of a search on Ask: the emails with the text in From, To, Cc or Subject, newest first, reports
+    left out. not_party: leave out the ones on that company's list (the page shows those above already).
+    {"emails", "total"}; each email says which companies it is on."""
+    if len(" ".join(str(text or "").split())) < 2:
+        return {"emails": [], "total": 0}
+    conn.commit()
+    cur = conn.cursor()
+    where, args = _text_where(text)
+    if not_party:
+        found = list_parties(conn, [int(not_party)])
+        if found:
+            theirs, more = _where(found[0]["matches"])
+            where += (f" AND NOT ((EXISTS (SELECT 1 FROM email_addresses a WHERE a.email_id = e.id AND {theirs}) "
+                      "OR EXISTS (SELECT 1 FROM party_includes i WHERE i.email_id = e.id AND i.party_id = %s)) "
+                      "AND NOT EXISTS (SELECT 1 FROM party_excludes x WHERE x.party_id = %s AND x.email_id = e.id))")
+            args = args + more + [int(not_party), int(not_party)]
+    base = f"FROM emails e {REPORT_JOIN}WHERE e.duplicate_of IS NULL AND r.sender IS NULL AND {where}"
+    cur.execute("SELECT COUNT(*) " + base, args)
+    total = cur.fetchone()[0]
+    cur.execute("SELECT e.id, e.received_at, e.account, e.also_in, e.from_name, e.from_email, e.subject, "
+                "e.entry_id IS NOT NULL AS can_open " + base + " ORDER BY e.received_at DESC, e.id DESC LIMIT %s",
+                args + [int(limit)])
+    emails = _rows(cur)
+    ids = [e["id"] for e in emails]
+    parties = _parties_of(conn, ids)
+    outside = set()
+    if ids:
+        cur.execute(f"SELECT email_id, role, domain FROM email_addresses WHERE email_id IN ({','.join(['%s'] * len(ids))})",
+                    ids)
+        outside = {(i, role == "from") for i, role, domain in cur.fetchall() if domain not in our_domains}
+    for e in emails:
+        e["parties"] = [name for _id, name in parties.get(e["id"], [])]
+        e["direction"] = ("from them" if (e["id"], True) in outside else
+                          "to them" if (e["id"], False) in outside else "internal")
+        e["can_open"] = bool(e["can_open"])
+    return {"emails": emails, "total": total}
+
+
+def unclassed(conn, our_domains, limit=20, ids=None, text=""):
     """The newest emails that are on no company's list and are not reports: what 'client / SSP / other / report' can
-    be put on. Each says in `match` which domain (or address) classing it would add. ids: only these."""
+    be put on. Each says in `match` which domain (or address) classing it would add. ids: only these;
+    text: only those with it in From, To, Cc or Subject."""
     conn.commit()
     cur = conn.cursor()
     cur.execute("SELECT m.match_text FROM party_matches m")
     owned = {r[0] for r in cur.fetchall()}
     skip = set(ignored_domains(conn))
+    cur.execute("SELECT i.email_id FROM party_includes i WHERE NOT EXISTS "
+                "(SELECT 1 FROM party_excludes x WHERE x.party_id = i.party_id AND x.email_id = i.email_id)")
+    assigned = {r[0] for r in cur.fetchall()}           # on a list by name or by you, not by an address
+    where, args = _text_where(text)
     cur.execute("SELECT e.id, e.received_at, e.account, e.also_in, e.from_name, e.from_email, e.subject, "
                 "e.entry_id IS NOT NULL AS can_open, COALESCE(s.shape, '') <> '' AS can_report "
-                f"FROM emails e {REPORT_JOIN}WHERE e.duplicate_of IS NULL AND r.sender IS NULL "
-                "ORDER BY e.received_at DESC, e.id DESC")
+                f"FROM emails e {REPORT_JOIN}WHERE e.duplicate_of IS NULL AND r.sender IS NULL AND {where} "
+                "ORDER BY e.received_at DESC, e.id DESC", args)
     rows = _rows(cur)
     if ids is not None:
         rows = [r for r in rows if r["id"] in ids]
@@ -761,7 +882,7 @@ def unclassed(conn, our_domains, limit=20, ids=None):
             addresses = found.get(r["id"], [])
             listed = any(key in owned for _role, address, domain in addresses
                          for key in [address] + [".".join(domain.split(".")[i:]) for i in range(domain.count("."))])
-            match = "" if listed else _address_to_add(addresses, our_domains, skip)
+            match = "" if listed or r["id"] in assigned else _address_to_add(addresses, our_domains, skip)
             if not match:
                 continue
             r["match"] = match
@@ -949,7 +1070,7 @@ def new_domains(conn, our_domains, text="", limit=50):
 
     found = [{"domain": d, "emails": n, "sent": sent, "last": last, "public": d in PUBLIC_DOMAINS}
              for d, n, sent, last in cur.fetchall()
-             if not covered(d, our_domains) and not covered(d, skip) and not covered(d, taken)]
+             if not covered(d, our_domains) and not covered(d, skip) and not covered(d, taken) and not is_system_match(d)]
     found.sort(key=lambda r: (-r["emails"], r["domain"]))
     return len(found), found[:limit]
 
@@ -1077,7 +1198,7 @@ def _parties_of(conn, email_ids):
     cur.execute("SELECT m.match_text, p.id, p.name FROM party_matches m JOIN parties p ON p.id = m.party_id")
     owner = {r[0]: (r[1], r[2]) for r in cur.fetchall()}
     out = {}
-    if not owner or not email_ids:
+    if not email_ids:
         return out
     cur.execute(f"SELECT email_id, address, domain FROM email_addresses WHERE email_id IN "
                 f"({','.join(['%s'] * len(email_ids))})", email_ids)
@@ -1086,6 +1207,10 @@ def _parties_of(conn, email_ids):
         for key in [address] + [".".join(labels[i:]) for i in range(len(labels) - 1)]:
             if key in owner:
                 out.setdefault(email_id, set()).add(owner[key])
+    cur.execute(f"SELECT i.email_id, p.id, p.name FROM party_includes i JOIN parties p ON p.id = i.party_id "
+                f"WHERE i.email_id IN ({','.join(['%s'] * len(email_ids))})", email_ids)
+    for email_id, party_id, name in cur.fetchall():             # assigned: by name, or by you
+        out.setdefault(email_id, set()).add((party_id, name))
     cur.execute(f"SELECT x.email_id, p.id, p.name FROM party_excludes x JOIN parties p ON p.id = x.party_id "
                 f"WHERE x.email_id IN ({','.join(['%s'] * len(email_ids))})", email_ids)
     for email_id, party_id, name in cur.fetchall():             # taken off that company's list by you
@@ -1205,8 +1330,9 @@ def stop_requested(conn, run_id):
 def totals(conn):
     cur = conn.cursor()
     cur.execute("SELECT (SELECT COUNT(*) FROM emails WHERE duplicate_of IS NULL), (SELECT COUNT(*) FROM parties), "
-                "(SELECT MAX(received_at) FROM emails), "
+                "(SELECT MAX(received_at) FROM emails), (SELECT MIN(received_at) FROM emails), "
                 f"(SELECT COUNT(*) FROM emails e {REPORT_JOIN}WHERE e.duplicate_of IS NULL AND r.sender IS NOT NULL), "
                 "(SELECT COUNT(*) FROM todos WHERE status = 'suggested')")
-    emails, parties, latest, reports, suggested = cur.fetchone()
-    return {"emails": emails, "parties": parties, "latest": latest, "reports": reports, "suggested": suggested}
+    emails, parties, latest, oldest, reports, suggested = cur.fetchone()
+    return {"emails": emails, "parties": parties, "latest": latest, "oldest": oldest, "reports": reports,
+            "suggested": suggested}
