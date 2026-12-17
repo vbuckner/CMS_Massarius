@@ -11,7 +11,7 @@ restrictions
 - ✓ hold a change log per version - summary of change(s)
 
 - Info for user
-  - cd /d C:\Dev\GIT\CMS_Massarius\v1
+  - cd C:\Dev\GIT\CMS_Massarius\v1
     python server.py
     (page: http://127.0.0.1:8780 - in a NORMAL cmd, not 'Run as administrator': from an admin cmd the scans cannot
     reach Outlook)
@@ -22,7 +22,7 @@ restrictions
       python server.py
       (page: http://127.0.0.1:8770)
 
-version: v 1.0.9
+version: v 1.0.11
 
 How this file is laid out: newest requests first, then what is still open (grouped by subject), then the goals,
 then what was done earlier (older at the bottom).
@@ -30,6 +30,33 @@ then what was done earlier (older at the bottom).
 ==================================================================================================================
 1. NEWEST REQUESTS (newest first)
 ==================================================================================================================
+
+v 1.0.11
+
+- ✓ ask
+  - ✓ the emails. can they have a coloured label for me (green), finance (purple) and billing (orange) stating the email location (if it is in more than one place list one above the other) using a font that is 60% normal
+    - note: in the Mailbox column of every email list (also 'Not on your list' and 'Taken off this list') and on the
+      email a to-do came from: 'me', 'finance', 'billing', one above the other in that order, at 60% of the normal
+      size. Point at one for the full mailbox name.
+    - note: also fixed - the orange / purple of 1.0.9 had spread to other small labels (site live / ended, to-do
+      chips); it is now only on 'from them' / 'to them'.
+
+v 1.0.10
+
+- ✓ add the translate after scans - attempt to use gemma 4b, if not in, then qwen 4b, if not in qwen 8b.
+  - note: built. After the to-dos, a scan translates the new emails of its 'days back' that are not English (not
+    reports, not ignored domains). The model is picked from what AnythingLLM has downloaded, in that order; you have no
+    Gemma, so Qwen3.5 4B is used. On made-up Dutch: 3 to 12 seconds an email, against 10 to 21 with the 8B before,
+    plus about 10 seconds once to load it. Opening an email that has no translation uses the same model.
+  - note: the scan asks AnythingLLM's model engine itself (on this PC, 127.0.0.1) so it can choose the model and
+    switch 'thinking' off; if the engine does not answer it uses the AnythingLLM workspace as before. To-dos,
+    problems and status stay on the workspace's model (8B), so the two swap in and out.
+  - note: TranslateGemma (the Gemma made for translating) wants its own kind of request and is untested; if it fails
+    the next model in the order is used.
+- ✓ add to the info pop up (if there isnt one, add one) by the scans area; mention that the other models could be downloaded and installed to the LLM.
+  - note: a blue i next to the buttons on the Scan tab: what a scan does, which model translates right now, and that
+    other models can be downloaded and installed in AnythingLLM.
+- ✓ Add these updates to the steps
 
 v 1.0.9
 
@@ -272,7 +299,7 @@ v 1.0.4
   - last invoices received: where the records will be
   - check the problems found on your real emails, and say if it lists too much or too little
 - ✓ I. Translate email text to English (from your 'scan' step) - built in 1.0.7 (section 1)
-  - maybe: 'translate this company's emails' in the background (about 25 seconds each) - not built, say if wanted
+  - since 1.0.10 a scan translates the new ones. Older ones: when you open them, or scan with more days back
 
 - ✓ J. Why an email is on a company's list (from your 'scan' step) - built in 1.0.7 (section 1)
 
@@ -401,3 +428,11 @@ v 1.0.4
     - ✓ if there is a virus in a pdf, or other attachment, is the scanner reliant on outlook stopping these?
       - ✓ answer: yes, plus Windows Defender checking each file as it is written. The scanner has no virus check of its own:
         it saves only pdf / excel / picture files, marks them 'from the internet' and never opens or runs them.
+
+
+- ask
+  - when I search 
+    - initially use the filtered/labeled emails
+    - secondly search emails (from, to, cc), subject for the text entered
+    - adjust the latest 20 to be the latest 20 using the filter
+    - 

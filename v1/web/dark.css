@@ -15,6 +15,7 @@
   --stripe-a: #1e2128; --stripe-b: #23262e;
   --grp-a: #221f2c; --grp-b: #1d2622;
   --code-bg: #2a2e37;
+  --box-me-bg: #1f3d29; --box-me-text: #b7e4c4; --box-fin-bg: #382b5e; --box-fin-text: #dccfff; --box-bill-bg: #4d3315; --box-bill-text: #ffd29e;
   --from-base: #3a2816; --from-light: #6e4a1f; --from-edge: #8a6230;
   --to-base: #2b2440; --to-light: #4f3f7e; --to-edge: #6a579c;
   color-scheme: dark;
@@ -34,6 +35,7 @@
     --stripe-a: #1e2128; --stripe-b: #23262e;
     --grp-a: #221f2c; --grp-b: #1d2622;
     --code-bg: #2a2e37;
+    --box-me-bg: #1f3d29; --box-me-text: #b7e4c4; --box-fin-bg: #382b5e; --box-fin-text: #dccfff; --box-bill-bg: #4d3315; --box-bill-text: #ffd29e;
     --from-base: #3a2816; --from-light: #6e4a1f; --from-edge: #8a6230;
     --to-base: #2b2440; --to-light: #4f3f7e; --to-edge: #6a579c;
     color-scheme: dark;

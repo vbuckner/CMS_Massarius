@@ -48,9 +48,11 @@ small steps unless told otherwise, and an entry in `changelog.md` for each.
   email: it adds its outside domain (or address) to a company, or a report rule.
 - "Re-check the mapping" (`cms_db.check_mapping`, Scan tab): recomputes the mapping live and compares per company with
   the previous check kept in `mapping_check` (one row). It changes no mapping; the mapping is always live.
-- Translation (`translate.py`): the email's own text (not quoted mail, not the disclaimer) to English by AnythingLLM when
-  the page opens an email that is not English (word lists in `language_of`; the model ignores "answer SAME"). Kept in
-  `email_translations`; one at a time (a lock in server.py).
+- Translation (`translate.py`): the email's own text (not quoted mail, not the disclaimer) to English, after a scan
+  (`translate_new`, the scan's days) and when the page opens one that has none (word lists in `language_of`). It asks
+  AnythingLLM's model engine (Lemonade, 127.0.0.1:13355) directly so it can pick the model (`MODELS`: Gemma 4B, Qwen
+  4B, Qwen 8B) and turn thinking off; the workspace is the fallback. Kept in `email_translations` with the model.
+  Tests point `lemonadeUrl` at a dead port: never let them reach the real engine.
 - "Not theirs": `party_excludes` (party, email) leaves an email out of that company's list, counts, problems and
   to-do chips; a match is still by address only. Keep `party_excludes` and `email_translations` if data is cleared.
 - Problems (`problems.py`): one conversation at a time (first email, else whole; then "is it over?"). Asking for both

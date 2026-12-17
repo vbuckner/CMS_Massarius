@@ -2,6 +2,18 @@
 
 Newest first. One entry per version (the `version:` line in steps.md). Up to v 0.0.14: see `v0/changelog.md`.
 
+## v 1.0.11 (2026-12-17)
+- Emails show where they are as coloured labels - me (green), finance (purple), billing (orange), one above the other -
+  in the email lists and on the email a to-do came from.
+- Fixed: the direction gradients of 1.0.9 also coloured other labels; now only 'from them' / 'to them'.
+
+## v 1.0.10 (2026-12-17)
+- A scan now translates the new emails that are not English (after the to-dos; Stop ends it; counts in the log).
+- The translating model is picked from what AnythingLLM has downloaded: a Gemma 4B, else a Qwen 4B, else a Qwen 8B,
+  with thinking off - about two to three times faster than before with Qwen3.5 4B. The preview says which one did it
+  (new column `email_translations.model`). Settings `translateAfterScan`, `lemonadeUrl`.
+- Scan tab: an 'i' pop-up - what a scan does, the model in use, and that other models can be installed in AnythingLLM.
+
 ## v 1.0.9 (2026-12-16)
 - Ask: 'Not on your list: the last 20 emails' - emails on no company's list and not reports. Tick some and class them
   client / SSP / other (adds the sender's domain to a company, new or existing) or report.

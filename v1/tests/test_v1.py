@@ -35,6 +35,7 @@ CENTRAL_DB = "cms_v1_central_test"          # made-up billing lists: the tests n
 OURS = ["massarius.com"]
 READ_SETTINGS = cms_db.read_settings
 SETTINGS = dict(READ_SETTINGS(), database=TEST_DB, saveAttachments=False, ourDomains=OURS, todoAfterScan=False,
+                translateAfterScan=False, lemonadeUrl="http://127.0.0.1:1",           # never the real model engine
                 centralDatabase=CENTRAL_DB, problemDays=60,
                 mailboxes=["vincent@massarius.com", "Test | Billing"])      # no real AnythingLLM in the tests
 
@@ -733,7 +734,7 @@ class ServerTests(Base):
         real, todo.LocalLLM = todo.LocalLLM, lambda _settings: llm
         try:
             status_, got = self.call("/api/translate", {"email_id": dutch["id"]})
-            self.assertEqual((status_, got["text"][:3], got["language"]), (200, "EN:", "nl"))
+            self.assertEqual((status_, got["text"], got["language"]), (200, ENGLISH, "nl"))
             self.call("/api/translate", {"email_id": dutch["id"]})
             self.assertEqual(len(llm.asked), 1)
             self.assertEqual(self.call(f"/api/emails/{dutch['id']}")[1]["translation"]["text"], got["text"])
@@ -1017,6 +1018,77 @@ DUTCH = ("Goedemorgen Vera,\n\nWij hebben de betaling van de factuur nog niet on
          "nakijken? Alvast bedankt voor het kijken, we horen graag wanneer het kan.\n\nMet vriendelijke groet,\nBo")
 
 
+ENGLISH = "Good morning Vera, we have not received the payment yet. Can you please check this for us?"
+
+
+class ModelTests(Base):
+    """Which model translates, and translating the new emails after a scan. The model engine is never really asked."""
+    def test_the_order_of_preference(self):
+        listed = [{"id": i} for i in ("Qwen3-8B-GGUF-Q4_K_M", "Qwen3.5-4B-GGUF", "Qwen3-14B", "Qwen3.5-0.4B",
+                                      "gemma-3-4b-it-GGUF", "Gemma-4-E4B-it", "gemma-3-12b")]
+        self.assertEqual(translate.pick_models(listed), ["Gemma-4-E4B-it", "gemma-3-4b-it-GGUF", "Qwen3.5-4B-GGUF",
+                                                          "Qwen3-8B-GGUF-Q4_K_M"])
+        self.assertEqual(translate.pick_models([{"id": "translategemma-4b-it-GGUF"}]), ["translategemma-4b-it-GGUF"])
+        self.assertEqual(translate.pick_models([{"id": "gemma-4b-embed", "labels": ["embeddings"]},
+                                                {"id": "Qwen3.5-4B", "downloaded": False}]), [])
+        self.assertEqual(translate.pick_models(None), [])
+
+    def test_the_next_model_when_one_fails(self):
+        def broken(_system, _user):
+            raise OSError("no template")
+
+        for bad in (broken, lambda _s, u: u, lambda _s, _u: ""):
+            self.assertEqual(translate.ask_translation([("Gemma", bad), ("Qwen", lambda _s, _u: ENGLISH)], DUTCH),
+                             (ENGLISH, "Qwen"))
+        with self.assertRaises(RuntimeError):
+            translate.ask_translation([("Gemma", broken)], DUTCH)
+
+    def test_without_the_engine_the_anythingllm_workspace_is_used(self):
+        self.assertEqual([name for name, _ask in translate.translators(SETTINGS)], ["AnythingLLM"])
+        self.assertEqual(translate.in_use(SETTINGS)["model"], "")
+        with self.assertRaises(RuntimeError):
+            translate.Engine(dict(SETTINGS, lemonadeUrl="http://elsewhere.example:13355"))
+
+    def test_after_a_scan_only_the_new_foreign_ones(self):
+        rows = [fake(1, from_email="bo@shop.test"), fake(2, from_email="cy@shop.test"),
+                fake(3, from_email="x@noise.test"), fake(4, from_email="old@shop.test")]
+        for row in (rows[0], rows[2], rows[3]):
+            row["body"] = DUTCH
+        rows[1]["body"] = "Hello Vera, we have not seen the payment. Please check this for us."
+        for row in rows[:3]:
+            row["received_at"] = row["sent_on"] = datetime.now() - timedelta(hours=1)
+        rows[3]["received_at"] = rows[3]["sent_on"] = datetime.now() - timedelta(days=40)
+        cms_db.save_emails(self.conn, rows)
+        cms_db.set_ignored(self.conn, "noise.test", True, OURS)
+        self.assertEqual(len(translate.waiting(self.conn, 7)), 1)
+        lines, models = [], [("Fake 4B", lambda _s, _u: ENGLISH)]
+        self.assertEqual(translate.translate_new(self.conn, SETTINGS, 7, lines.append, candidates=models), 1)
+        self.assertIn("Fake 4B", lines[0])
+        self.assertNotIn("payment", " ".join(lines))                      # counts only in the log
+        self.assertEqual(translate.waiting(self.conn, 7), [])             # done once
+        self.assertEqual(translate.cached(self.conn, self.count(
+            "SELECT email_id FROM email_translations"))["model"], "Fake 4B")
+        self.assertEqual(len(translate.waiting(self.conn, 60)), 1)        # the older one only when asked that far back
+
+    def test_stop_and_giving_up(self):
+        rows = [fake(n, from_email=f"a{n}@shop.test") for n in range(1, 7)]
+        for row in rows:
+            row["body"] = DUTCH
+            row["received_at"] = row["sent_on"] = datetime.now() - timedelta(hours=1)
+        cms_db.save_emails(self.conn, rows)
+        asked = []
+
+        def fails(_system, _user):
+            asked.append(1)
+            raise OSError("down")
+
+        self.assertEqual(translate.translate_new(self.conn, SETTINGS, 1, lambda _t: None, candidates=[("x", fails)]), 0)
+        self.assertEqual(len(asked), 3)                                   # three in a row, then it gives up
+        self.assertEqual(translate.translate_new(self.conn, SETTINGS, 1, lambda _t: None, stop=lambda: True,
+                                                 candidates=[("x", fails)]), 0)
+        self.assertEqual(len(asked), 3)
+
+
 class ExcludeTests(Base):
     def setUp(self):
         super().setUp()
@@ -1169,7 +1241,8 @@ class TranslateTests(Base):
         email_id = self.stored()
         self.assertEqual(translate.info(self.conn, email_id, DUTCH), {"language": "nl", "translation": None})
         done = translate.translate(self.conn, SETTINGS, email_id, llm=self.llm)
-        self.assertEqual((done["language"], done["text"], done["cut"]), ("nl", "EN: " + translate.own_text(DUTCH), False))
+        self.assertEqual((done["language"], done["text"], done["cut"]), ("nl", ENGLISH, False))
+        self.assertEqual(self.llm.asked[0][1], translate.own_text(DUTCH))
         self.assertEqual(translate.translate(self.conn, SETTINGS, email_id, llm=self.llm)["text"], done["text"])
         self.assertEqual(len(self.llm.asked), 1)                                       # the second time from MySQL
         self.assertEqual(translate.info(self.conn, email_id, DUTCH)["translation"]["text"], done["text"])
@@ -1205,7 +1278,7 @@ class FakeTranslator:
 
     def ask(self, system, user):
         self.asked.append((system, user))
-        return self.answer if self.answer is not None else "<think>x</think>EN: " + user
+        return self.answer if self.answer is not None else "<think>x</think>" + ENGLISH
 
 
 class CopyTests(Base):

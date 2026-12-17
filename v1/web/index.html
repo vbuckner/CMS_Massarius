@@ -123,11 +123,23 @@
           <div class="buttons">
             <button id="s-run" class="primary">Scan now</button>
             <button id="s-map" type="button" title="Works out again, from the emails already held, which company each one belongs to (nothing is read from Outlook)">Re-check the mapping</button>
+            <button id="s-info" class="info-icon" type="button" aria-expanded="false" title="About scanning and translating">i</button>
             <button id="s-stop" class="stop" type="button" hidden>Stop</button>
           </div>
           <p class="muted">Reads the ticked mailboxes in Outlook (read only). Emails are linked to your list by their
             addresses; the new ones that look like requests then get to-do suggestions from AnythingLLM on this PC.
             <b>Stop</b> ends the scan after the email it is on and keeps what has been read.</p>
+          <div id="s-info-pop" class="scan-info" hidden>
+            <p><b>A scan</b> reads the ticked mailboxes, links the emails to your list, asks for to-do suggestions, and
+              then translates the new emails that are not English, so that opening one shows the English at once.
+              <b>Stop</b> also ends the translating.</p>
+            <p><b>The model that translates</b> is the first of these that is downloaded: a Gemma 4B, else a Qwen 4B,
+              else a Qwen 8B. Now: <b id="s-model">...</b></p>
+            <p>Other models can be downloaded and installed in AnythingLLM (Settings &gt; AI Providers &gt; LLM). A
+              downloaded one is picked up by itself; AnythingLLM's own chosen model can stay as it is.</p>
+            <p class="muted">A smaller model is faster on this PC: its graphics card has 4 GB. To-dos, problems and the
+              company status still use the AnythingLLM workspace's model.</p>
+          </div>
           <div id="s-mapping" class="mapping-result" hidden></div>
           <div id="c-list" class="checks"></div>
         </div>

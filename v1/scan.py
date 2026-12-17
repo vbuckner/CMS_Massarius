@@ -22,6 +22,7 @@ import cms_db
 import diagnose
 import outlook_reader
 import todo
+import translate
 
 STEP = {"now": "starting"}
 
@@ -84,6 +85,18 @@ def suggest_todos(conn, settings, days, stop):
         say(f"to-dos: not looked for - {err}")
     except Exception as err:
         say(f"to-dos: not looked for - {diagnose.explain(err)['summary']}")
+
+
+def translate_after(conn, settings, days, stop):
+    """After a scan: the new emails that are not English, so that opening one shows the English at once. Never makes
+    the scan fail."""
+    try:
+        step("translating to English")
+        translate.translate_new(conn, settings, days, say=say, stop=stop)
+    except RuntimeError as err:
+        say(f"translations: not done - {err}")
+    except Exception as err:
+        say(f"translations: not done - {diagnose.explain(err)['summary']}")
 
 
 def run(args, settings):
@@ -150,6 +163,8 @@ def run(args, settings):
             cms_db.mark_duplicates(conn)
             if settings.get("todoAfterScan") and not stop(now=True):
                 suggest_todos(conn, settings, days, stop)
+            if settings.get("translateAfterScan") and not stop(now=True):
+                translate_after(conn, settings, days, stop)        # last: it uses another model than the to-dos
         stopped = stop(now=True)
     except Exception as err:
         info = error_lines(err)

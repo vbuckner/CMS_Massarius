@@ -148,9 +148,10 @@ async function loadUnclassed(said) {
     const row = el("tr", { class: "clickable", title: "Show the text" },
       pickCell,
       el("td", { class: "when" }, short(e.received_at)),
-      el("td", {}, el("span", { class: "dir " + (e.direction === "from them" ? "in" : "out") }, e.direction)),
+      el("td", {}, el("span", { class: "dir " + (e.direction === "from them" ? "in from-them" : "out to-them") }, e.direction)),
       el("td", { title: e.from_email || "" }, e.from_name || e.from_email || ""),
       el("td", {}, e.subject || "(no subject)"),
+      el("td", { class: "acct" }, boxLabels(e)),
       el("td", { class: "acct" }, e.match),
       el("td", {}, e.can_open ? el("a", { class: "open", href: "/open/" + e.id, target: "_blank", rel: "noopener",
         title: "Open in Outlook (Outlook marks it as read)", onclick: (ev) => ev.stopPropagation() }, "Open") : null));
@@ -160,7 +161,7 @@ async function loadUnclassed(said) {
   box.replaceChildren(
     state.unclassedSaid ? el("p", { class: "said" }, state.unclassedSaid) : "",
     emails.length ? el("div", {}, bar, el("div", { class: "scroll" }, el("table", { class: "list emails-table" },
-      el("thead", {}, el("tr", {}, el("th", { class: "pick" }, all), ["Date", "", "From", "Subject", "Will add", ""].map((h) => el("th", {}, h)))),
+      el("thead", {}, el("tr", {}, el("th", { class: "pick" }, all), ["Date", "", "From", "Subject", "Mailbox", "Will add", ""].map((h) => el("th", {}, h)))),
       el("tbody", {}, rows)))) : el("p", { class: "muted later" }, "Every held email is on a list or is a report."));
 }
 $("#unclassed").addEventListener("toggle", () => {
@@ -318,6 +319,18 @@ function viaNote(e) {
     "via " + via.slice(0, 2).map((v) => `${v.role}: ${v.address}`).join(", ") + (via.length > 2 ? ` +${via.length - 2}` : ""));
 }
 
+// where an email is: me (green), finance (purple), billing (orange); one above the other when it is in more than one
+const BOXES = [["me", (name) => name.includes("@")], ["finance", (name) => /finance/i.test(name)], ["billing", (name) => /billing/i.test(name)]];
+
+function boxLabels(e) {
+  const names = [...new Set([e.account, ...String(e.also_in || "").split("; ")].filter(Boolean))];
+  const kind = (name) => BOXES.findIndex(([, is]) => is(name));
+  return names.sort((a, b) => kind(a) - kind(b)).map((name) => {
+    const found = BOXES[kind(name)];
+    return el("span", { class: "box-label " + (found ? "box-" + found[0] : "else"), title: name }, found ? found[0] : name);
+  });
+}
+
 function emailTable(emails, opts = {}) {
   const cells = new Map();                       // email id -> its tag cell, to draw again after tagging many at once
   const boxes = [];
@@ -363,11 +376,11 @@ function emailTable(emails, opts = {}) {
     const row = el("tr", { class: "clickable", title: "Show the text" },
       pickCell,
       el("td", { class: "when" }, short(e.received_at)),
-      el("td", {}, el("span", { class: "dir " + (e.direction === "from them" ? "in" : "out") }, e.direction), viaNote(e)),
+      el("td", {}, el("span", { class: "dir " + (e.direction === "from them" ? "in from-them" : "out to-them") }, e.direction), viaNote(e)),
       el("td", { title: e.from_email || "" }, e.from_name || e.from_email || ""),
       el("td", {}, e.subject || "(no subject)", e.attachment_count ? el("span", { class: "muted" }, ` (${e.attachment_count} attached)`) : null),
       tags,
-      el("td", { class: "acct" }, e.account, e.also_in ? el("div", { class: "also" }, "also in: " + e.also_in) : null),
+      el("td", { class: "acct" }, boxLabels(e)),
       el("td", {}, e.can_open ? el("a", { class: "open", href: "/open/" + e.id, target: "_blank", rel: "noopener",
         title: "Open in Outlook (Outlook marks it as read)", onclick: (ev) => ev.stopPropagation() }, "Open") : null,
       opts.party ? el("button", { type: "button", class: "small", title: "Take this email off this company's list (it stays held; you can put it back)",
@@ -403,7 +416,7 @@ function excludedFold(party) {
       const data = await api(`/api/parties/${party.id}?excluded=1`);
       box.replaceChildren(el("div", { class: "scroll" }, el("table", { class: "list" }, el("tbody", {}, data.emails.map((e) => el("tr", {},
         el("td", { class: "when" }, short(e.received_at)), el("td", {}, e.from_name || e.from_email || ""),
-        el("td", {}, e.subject || "(no subject)"),
+        el("td", {}, e.subject || "(no subject)"), el("td", {}, boxLabels(e)),
         el("td", { class: "acts" }, e.can_open ? el("a", { class: "open", href: "/open/" + e.id, target: "_blank", rel: "noopener" }, "Open") : null,
           el("button", { type: "button", onclick: () => setExcluded(party, e.id, false) }, "Put back"))))))));
     } catch (err) { loaded = false; box.replaceChildren(notLoaded(err)); }
@@ -658,13 +671,13 @@ function translationBlock(e) {
   const holder = el("div", { class: "translated" });
   const fold = (open) => el("details", { class: "original", open }, el("summary", {}, "Original text"), original);
   const show = (t) => holder.replaceChildren(el("div", { class: "translation" },
-    el("div", { class: "muted" }, "English, translated by AnythingLLM on this PC" + (t.cut ? " (only the first part of a long email)" : "")),
+    el("div", { class: "muted" }, `English, translated by ${t.model || "AnythingLLM"} on this PC` + (t.cut ? " (only the first part of a long email)" : "")),
     el("div", { class: "body" }, t.text)), fold(false));
   const button = () => el("button", { type: "button", class: "small", onclick: run }, "Translate to English");
   async function run() {
     const spin = newSpinner("Translating...");
     holder.replaceChildren(el("div", { class: "translate-wait" }, spin,
-      el("span", { class: "muted" }, "Translating to English with AnythingLLM on this PC, about half a minute...")), fold(true));
+      el("span", { class: "muted" }, "Translating to English on this PC, usually a few seconds to half a minute...")), fold(true));
     spinner(spin, true);
     try { show(await api("/api/translate", { email_id: e.id })); }
     catch (err) { showError(err); holder.replaceChildren(button(), original); }
@@ -772,6 +785,7 @@ function sourceCell(t) {
   const cell = el("td", { class: "source", title: "Show the email" },
     el("div", {}, t.from_name || t.from_email || "", el("span", { class: "muted" }, " " + short(t.received_at))),
     el("div", { class: "subject" }, t.subject || "(no subject)"),
+    el("div", { class: "boxes-row" }, boxLabels(t)),
     t.parties.map((p) => el("span", { class: "dir in" }, p)),
     t.answered ? el("span", { class: "dir out", title: "Your company wrote in this conversation after this email" },
       "replied " + t.answered.slice(0, 10)) : null);
@@ -1172,6 +1186,16 @@ $("#s-run").addEventListener("click", async () => {
   const mailboxes = [...document.querySelectorAll("#s-boxes input:checked")].map((i) => i.value);
   try { await api("/api/scan", { mailboxes, days: Number($("#s-days").value) }); pollScan(); } catch (err) { showError(err); }
 });
+// the i next to Scan: what a scan does and which model translates
+$("#s-info").addEventListener("click", async (e) => {
+  const pop = $("#s-info-pop");
+  pop.hidden = !pop.hidden;
+  e.currentTarget.setAttribute("aria-expanded", String(!pop.hidden));
+  if (pop.hidden) return;
+  const got = await api("/api/translator").catch(() => null);
+  $("#s-model").textContent = !got ? "could not check" : got.model || "the AnythingLLM workspace's model (its engine did not answer)";
+});
+
 // re-check the mapping: which company each held email belongs to, worked out again from the addresses
 $("#s-map").addEventListener("click", async (e) => {
   const button = e.currentTarget, box = $("#s-mapping");

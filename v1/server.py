@@ -21,6 +21,7 @@
     GET  /api/todos/find?days=7     is AnythingLLM being asked, how far, and how many emails wait
     POST /api/todos/find            {"days": n}  starts asking;  POST /api/todos/stop  ends it
     POST /api/mapping/check         works the mapping of the held emails out again; totals and what changed since last time
+    GET  /api/translator            which of the downloaded models translates (for the info pop-up on Scan)
     GET  /api/unclassed             the last 20 emails that are on no company's list and are not reports
     POST /api/unclassed/apply       {"email_ids", "kind": "client" | "ssp" | "other" | "report", "name"}
     GET  /api/publishers            the publishers of the billing lists (central_db), for the drop down under the cog
@@ -363,6 +364,8 @@ class Handler(BaseHTTPRequestHandler):
                     if not party:
                         return self.fail(404, "that one is no longer on the list")
                     return self.ok({"party": party, "emails": emails, "offset": offset, "page": PAGE})
+                if parts[1:] == ["translator"]:
+                    return self.ok(translate.in_use(settings))
                 if parts[1:] == ["unclassed"]:
                     return self.ok({"emails": cms_db.unclassed(conn, ours)})
                 if parts[1:] == ["reports"]:

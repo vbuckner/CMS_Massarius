@@ -35,6 +35,7 @@ DEFAULT_SETTINGS = {
     "saveAttachments": True, "attachmentsPath": r"C:\Dev\CMS_attachments", "ourDomains": ["massarius.com"],
     "myNames": [], "anythingllmCredentialsFile": "anythingllm.json", "anythingllmWorkspace": "cms-tagger",
     "llmBodyChars": 2000, "todoDays": 7, "todoAfterScan": True,
+    "translateAfterScan": True, "lemonadeUrl": "http://127.0.0.1:13355",
     "ticketSenders": ["azuredevops@microsoft.com", "zendesk.com"], "alwaysAsk": [],
     "centralDatabase": "central_db", "problemDays": 60,
 }
@@ -288,6 +289,10 @@ def ensure_tables(conn):
                 "AND COLUMN_NAME = 'publisher_id'")
     if not cur.fetchone():                                    # a database made before 1.0.6
         cur.execute("ALTER TABLE parties ADD COLUMN publisher_id INT NULL AFTER status_on")
+    cur.execute("SELECT 1 FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() "
+                "AND TABLE_NAME = 'email_translations' AND COLUMN_NAME = 'model'")
+    if not cur.fetchone():                                    # a database made before 1.0.10
+        cur.execute("ALTER TABLE email_translations ADD COLUMN model VARCHAR(80) NOT NULL DEFAULT ''")
     conn.commit()
     fill_shapes(conn)               # emails stored before reports existed, or by a scan started before that
 
@@ -737,7 +742,7 @@ def unclassed(conn, our_domains, limit=20, ids=None):
     cur.execute("SELECT m.match_text FROM party_matches m")
     owned = {r[0] for r in cur.fetchall()}
     skip = set(ignored_domains(conn))
-    cur.execute("SELECT e.id, e.received_at, e.account, e.from_name, e.from_email, e.subject, "
+    cur.execute("SELECT e.id, e.received_at, e.account, e.also_in, e.from_name, e.from_email, e.subject, "
                 "e.entry_id IS NOT NULL AS can_open, COALESCE(s.shape, '') <> '' AS can_report "
                 f"FROM emails e {REPORT_JOIN}WHERE e.duplicate_of IS NULL AND r.sender IS NULL "
                 "ORDER BY e.received_at DESC, e.id DESC")
@@ -1094,7 +1099,7 @@ def list_todos(conn, our_domains, party_id=None):
     conn.commit()
     cur = conn.cursor()
     cur.execute("SELECT t.id, t.email_id, t.text, t.due, t.status, t.monthly_day, t.kind, t.created_on, t.done_on, "
-                "e.received_at, e.from_name, e.from_email, e.subject, e.account, e.conversation_id, "
+                "e.received_at, e.from_name, e.from_email, e.subject, e.account, e.also_in, e.conversation_id, "
                 "e.entry_id IS NOT NULL AS can_open FROM todos t LEFT JOIN emails e ON e.id = t.email_id")
     rows = _rows(cur)
     parties = _parties_of(conn, sorted({r["email_id"] for r in rows if r["email_id"]}))
