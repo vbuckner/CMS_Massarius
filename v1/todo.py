@@ -144,7 +144,17 @@ def candidates(conn, settings, days):
 # ---------------------------------------------------------------- AnythingLLM
 
 class LocalLLM:
+    """The model that reads the emails. AnythingLLM's own model engine is asked directly (thinking off, the whole model
+    on the graphics card, one question at a time): through the AnythingLLM workspace a model that thinks (Qwen3.5) took
+    minutes per answer and timed out. When the engine does not answer, the AnythingLLM workspace is asked as before."""
     def __init__(self, settings):
+        import translate                       # translate imports this module
+        self.engine = self.model = None
+        engine = translate.Engine(settings, slots=1, context=translate.ANALYSIS_CONTEXT)
+        models = engine.models(translate.ANALYSIS_MODELS)
+        if models:
+            self.engine, self.model = engine, models[0]
+            return
         path = cms_db.credentials_file(settings, "anythingllmCredentialsFile")
         try:
             creds = json.loads(path.read_text(encoding="utf-8-sig"))
@@ -168,6 +178,8 @@ class LocalLLM:
 
     def check(self):
         """Fails with a plain reason when AnythingLLM cannot be used; makes the workspace when it is missing."""
+        if self.engine:
+            return
         try:
             found = self._call("GET", f"/api/v1/workspace/{self.workspace}", timeout=15).get("workspace")
             if not found:
@@ -181,6 +193,8 @@ class LocalLLM:
             raise RuntimeError("AnythingLLM could not be reached: start it, then try again")
 
     def ask(self, system, user):
+        if self.engine:
+            return self.engine.ask(self.model, system, user)
         try:
             reply = self._call("POST", "/api/v1/openai/chat/completions",
                                {"model": self.workspace, "temperature": 0, "stream": False,

@@ -596,6 +596,47 @@ class ServerTests(Base):
             err.close()
         return status, json.loads(raw) if raw[:1] in (b"{", b"[") else raw
 
+    def test_a_saved_picture_is_served_only_when_it_is_one(self):
+        import tempfile
+        cms_db.save_emails(self.conn, [fake(1, from_email="ana@mobkoi.com")])
+        email_id = self.conn.cursor()
+        email_id.execute("SELECT id FROM emails")
+        email_id = email_id.fetchone()[0]
+        with tempfile.TemporaryDirectory() as root, tempfile.TemporaryDirectory() as elsewhere:
+            files = {"shot.png": (root, b"\x89PNG\r\n\x1a\n" + b"x" * 40, "picture"),
+                     "shot.jpg": (root, b"\xff\xd8\xff\xe0" + b"x" * 40, "picture"),
+                     "text.png": (root, b"<html>not a picture</html>", "picture"),
+                     "sheet.pdf": (root, b"\x89PNG\r\n\x1a\n" + b"x" * 40, "pdf"),
+                     "outside.png": (elsewhere, b"\x89PNG\r\n\x1a\n" + b"x" * 40, "picture")}
+            ids, cur = {}, self.conn.cursor()
+            for n, (name, (folder, data, kind)) in enumerate(files.items()):
+                path = Path(folder) / name
+                path.write_bytes(data)
+                cur.execute("INSERT INTO attachments (email_id, file_name, kind, size_bytes, sha256, saved_path) "
+                            "VALUES (%s, %s, %s, %s, %s, %s)", (email_id, name, kind, len(data), str(n) * 64, str(path)))
+                ids[name] = cur.lastrowid
+            self.conn.commit()
+            cms_db.read_settings = lambda: dict(SETTINGS, attachmentsPath=root)
+
+            def get(attachment_id):
+                try:
+                    with urllib.request.urlopen(f"{self.base}/attachment/{attachment_id}", timeout=20) as res:
+                        return res.status, res.headers, res.read()
+                except urllib.error.HTTPError as err:
+                    err.close()
+                    return err.code, err.headers, b""
+
+            status, headers, data = get(ids["shot.png"])
+            self.assertEqual((status, headers["Content-Type"], data[:4]), (200, "image/png", b"\x89PNG"))
+            self.assertEqual(headers["X-Content-Type-Options"], "nosniff")
+            self.assertEqual(get(ids["shot.jpg"])[1]["Content-Type"], "image/jpeg")
+            for refused in ("text.png", "sheet.pdf", "outside.png"):
+                self.assertEqual(get(ids[refused])[0], 404, refused)
+            self.assertEqual(get(999999)[0], 404)
+            got = self.call("/api/emails/%d" % email_id)[1]
+            self.assertEqual(sorted(f["file_name"] for f in got["files"]), sorted(files))
+            self.assertTrue(all(f["id"] for f in got["files"]))
+
     def test_ask_add_and_open_a_party(self):
         cms_db.save_emails(self.conn, [fake(1, from_email="ana@mobkoi.com")])
         self.assertEqual(self.call("/api/search?q=mobkoi")[1]["domains"][0]["domain"], "mobkoi.com")
@@ -1113,6 +1154,98 @@ class ModelTests(Base):
         self.assertEqual(len(asked), 3)
 
 
+    def test_several_at_a_time(self):
+        rows = [fake(n, from_email=f"a{n}@shop.test") for n in range(1, 8)]
+        for row in rows:
+            row["body"] = DUTCH
+            row["received_at"] = row["sent_on"] = datetime.now() - timedelta(hours=1)
+        cms_db.save_emails(self.conn, rows)
+        seen, steps = [], []
+        lock = threading.Lock()
+
+        def slow(_system, _user):
+            with lock:
+                seen.append(threading.current_thread().name)
+            time.sleep(0.05)
+            return ENGLISH
+
+        got = translate.translate_new(self.conn, SETTINGS, 1, lambda _t: None, candidates=[("Fake 4B", slow)], workers=3,
+                                      progress=lambda now: steps.append(dict(now)))
+        self.assertEqual(got, 7)
+        self.assertGreater(len(set(seen)), 1)                             # more than one thread asked
+        self.assertEqual((steps[-1]["handled"], steps[-1]["done"]), (7, 7))
+        self.assertEqual(translate.waiting(self.conn, 1), [])
+
+    def test_reading_emails_asks_the_engine_with_thinking_off(self):
+        calls = []
+        loaded = {}
+
+        def call(self, path, body=None, timeout=300):
+            calls.append((path, body))
+            if path == "/models":
+                return {"data": [{"id": "Gemma-3-4b-it-GGUF", "downloaded": True}, {"id": "Qwen3.5-4B-GGUF", "downloaded": True}]}
+            if path == "/health":
+                return {"all_models_loaded": [{"model_name": m, "recipe_options": o} for m, o in loaded.items()]}
+            if path == "/load":
+                loaded[body["model_name"]] = {k: v for k, v in body.items() if k != "model_name"}
+            if path == "/chat/completions":
+                return {"choices": [{"message": {"content": "{}"}}]}
+            return {}
+
+        real = translate.Engine._call
+        translate.Engine._call = call
+        try:
+            llm = todo.LocalLLM(dict(SETTINGS, lemonadeArgs="-ngl 99"))
+            llm.check()                                              # no AnythingLLM key is needed
+            self.assertEqual(llm.ask("s", "u"), "{}")
+        finally:
+            translate.Engine._call = real
+        self.assertEqual(llm.model, "Qwen3.5-4B-GGUF")               # the Qwen 4B reads, the Gemma translates
+        load = [b for p, b in calls if p == "/load"][0]
+        self.assertEqual((load["ctx_size"], load["llamacpp_args"]), (translate.ANALYSIS_CONTEXT, "-ngl 99 --parallel 1"))
+        chat = [b for p, b in calls if p == "/chat/completions"][0]
+        self.assertEqual(chat["chat_template_kwargs"], {"enable_thinking": False})
+        self.assertEqual(translate.Engine._inflight, 0)
+
+    def test_the_engine_is_loaded_for_the_graphics_card(self):
+        calls = []
+        engine = translate.Engine(dict(SETTINGS, lemonadeArgs="-ngl 99", translateParallel=2))
+        state = {"loaded": {}, "fail_gpu": False}
+
+        def call(path, body=None, timeout=300):
+            calls.append((path, body))
+            if path == "/health":
+                return {"all_models_loaded": [{"model_name": m, "recipe_options": o} for m, o in state["loaded"].items()]}
+            if path == "/unload":
+                state["loaded"].pop(body["model_name"])
+            if path == "/load":
+                if state["fail_gpu"] and "-ngl" in body["llamacpp_args"]:
+                    raise OSError("out of memory")
+                state["loaded"][body["model_name"]] = {k: v for k, v in body.items() if k != "model_name"}
+            if path == "/chat/completions":
+                return {"choices": [{"message": {"content": "ok"}}]}
+            return {}
+
+        engine._call = call
+        engine.ask("Qwen3.5-4B-GGUF", "s", "u")
+        loads = [b for p, b in calls if p == "/load"]
+        self.assertEqual(loads, [{"model_name": "Qwen3.5-4B-GGUF", "ctx_size": 8192,
+                                  "llamacpp_args": "-ngl 99 --parallel 2"}])
+        engine.ask("Qwen3.5-4B-GGUF", "s", "u")                           # already as wanted: not loaded again
+        self.assertEqual(len([1 for p, _b in calls if p == "/load"]), 1)
+        state["loaded"]["Qwen3.5-4B-GGUF"] = {"ctx_size": 4096, "llamacpp_args": "--parallel 1"}     # AnythingLLM's own
+        engine.ask("Qwen3.5-4B-GGUF", "s", "u")
+        self.assertIn("/unload", [p for p, _b in calls])
+        self.assertEqual(state["loaded"]["Qwen3.5-4B-GGUF"]["llamacpp_args"], "-ngl 99 --parallel 2")
+        state["loaded"].clear()                                           # all layers do not fit: the engine decides
+        state["fail_gpu"] = True
+        engine.ask("Qwen3.5-4B-GGUF", "s", "u")
+        self.assertEqual(state["loaded"]["Qwen3.5-4B-GGUF"]["llamacpp_args"], "--parallel 2")
+        before = len(calls)
+        engine.ask("Qwen3.5-4B-GGUF", "s", "u")                           # and it does not try the graphics card again
+        self.assertNotIn("/load", [p for p, _b in calls[before:]])
+
+
 class ExcludeTests(Base):
     def setUp(self):
         super().setUp()
@@ -1187,6 +1320,14 @@ class UnclassedTests(Base):
         self.assertEqual(len(cms_db.unclassed(self.conn, OURS, limit=2)), 2)
         times = [e["received_at"] for e in emails]
         self.assertEqual(times, sorted(times, reverse=True))
+
+    def test_teams_chat_notifications_are_not_offered(self):
+        for n, subject in ((20, "Pat sent a message"), (21, "You missed activity in Teams")):
+            row = fake(n, from_email="noreply@chat.test", to="Zed <zed@team%d.test>" % n, subject=subject)
+            row["from_name"] = "Pat in Teams"
+            cms_db.save_emails(self.conn, [row])
+        self.assertEqual([e["subject"] for e in cms_db.unclassed(self.conn, OURS) if e["match"] == "chat.test"],
+                         ["You missed activity in Teams"])
 
     def test_new_company_existing_company_and_one_per_address(self):
         ids = {e["match"]: e["id"] for e in cms_db.unclassed(self.conn, OURS)}
@@ -1433,7 +1574,7 @@ class SystemMailTests(unittest.TestCase):
         email = cms_db.party_emails(self.conn, self.shop)[1][0]
         self.assertEqual((email["direction"], email["via"][0]["role"]), ("about them", "name"))
         self.assertIn("in the subject", email["via"][0]["address"])
-        waiting = system_mail.waiting(self.conn, SETTINGS)
+        waiting = system_mail.listing(self.conn, SETTINGS)
         self.assertEqual({e["id"]: [c["name"] for c in e["candidates"]] for e in waiting["emails"]},
                          {both: ["Adplace", "Bigshop"], none: []})
         counts = {p["name"]: p["emails"] for p in cms_db.list_parties(self.conn)}
@@ -1453,14 +1594,49 @@ class SystemMailTests(unittest.TestCase):
         system_mail.skip(self.conn, [second])
         system_mail.match(self.conn, SETTINGS)                      # working it out again keeps your choices
         self.assertEqual(self.names(self.ssp), ["Build failed"])
-        self.assertEqual(system_mail.waiting(self.conn, SETTINGS)["total"], 0)
+        self.assertEqual(system_mail.listing(self.conn, SETTINGS)["total"], 0)
         self.assertEqual(cms_db.unclassed(self.conn, self.ours), [])
         cms_db.exclude_email(self.conn, self.shop, named, True)
         system_mail.match(self.conn, SETTINGS)
         self.assertEqual(self.names(self.shop), [])
-        self.assertEqual([e["id"] for e in system_mail.waiting(self.conn, SETTINGS)["emails"]], [named])
+        self.assertEqual([e["id"] for e in system_mail.listing(self.conn, SETTINGS)["emails"]], [named])
         system_mail.assign(self.conn, [named], self.shop)           # picking it again puts it back
         self.assertEqual(self.names(self.shop), ["Bigshop tags"])
+
+    def test_several_companies_then_none_then_one_again(self):
+        azure = "azuredevops@microsoft.com"
+        email = self.save(1, azure, "Bigshop tags")
+        system_mail.match(self.conn, SETTINGS)
+
+        def shown(**kwargs):
+            got = system_mail.listing(self.conn, SETTINGS, **kwargs)
+            return {e["id"]: (sorted((n["name"], n["how"]) for n in e["names"]), e["ignored"]) for e in got["emails"]}
+
+        self.assertEqual(shown(), {})                               # assigned ones are not shown unless asked
+        self.assertEqual(shown(assigned=True), {email: ([("Bigshop", "name")], False)})
+        system_mail.assign(self.conn, [email], self.ssp)            # added to the names, not instead of them
+        system_mail.match(self.conn, SETTINGS)
+        self.assertEqual(shown(assigned=True), {email: ([("Adplace", "you"), ("Bigshop", "you")], False)})
+        system_mail.skip(self.conn, [email])
+        system_mail.match(self.conn, SETTINGS)
+        self.assertEqual((shown(), shown(assigned=True)), ({}, {}))
+        self.assertEqual(shown(ignored=True), {email: ([], True)})
+        self.assertEqual((self.names(self.shop), self.names(self.ssp)), ([], []))
+        self.assertEqual(system_mail.counts(self.conn, SETTINGS), (1, 0))
+        system_mail.assign(self.conn, [email], self.shop)
+        self.assertEqual(shown(assigned=True), {email: ([("Bigshop", "you")], False)})
+        self.assertEqual(shown(ignored=True), {})
+
+    def test_none_of_them_also_takes_off_a_company_that_is_there_by_address(self):
+        row = fake(1, from_email="azuredevops@microsoft.com", to="Pat <pat@bigshop.test>", subject="Build failed")
+        row["from_name"], row["body"] = "Azure DevOps", "nothing here"
+        cms_db.save_emails(self.conn, [row])
+        got = system_mail.listing(self.conn, SETTINGS, assigned=True)["emails"]
+        self.assertEqual([(n["name"], n["how"]) for n in got[0]["names"]], [("Bigshop", "address")])
+        system_mail.skip(self.conn, [got[0]["id"]])
+        self.assertEqual(self.names(self.shop), [])
+        system_mail.assign(self.conn, [got[0]["id"]], self.shop)
+        self.assertEqual(self.names(self.shop), ["Build failed"])
 
     def test_system_senders_are_never_a_company_address(self):
         for match in ("microsoft.com", "email.teams.microsoft.com", "azuredevops@microsoft.com", "zendesk.com"):
@@ -1469,6 +1645,18 @@ class SystemMailTests(unittest.TestCase):
         cms_db.add_match(self.conn, self.shop, "pat.lee@microsoft.com", self.ours)      # a real person is fine
         self.save(1, "azuredevops@microsoft.com", "Build failed")
         self.assertEqual(cms_db.unclassed(self.conn, self.ours), [])
+
+
+class DiagnoseTests(unittest.TestCase):
+    def test_a_slow_anythingllm_is_not_blamed_on_the_key(self):
+        import diagnose
+        slow = diagnose.explain(TimeoutError("timed out"))
+        self.assertIn("too long", slow["summary"])
+        self.assertNotIn("API key", slow["fix"])
+        refused = diagnose.explain(urllib.error.HTTPError("http://localhost:3001/x", 403, "no", {}, None))
+        self.assertIn("API key", refused["summary"])
+        down = diagnose.explain(ConnectionRefusedError("refused"))
+        self.assertIn("not running", down["summary"])
 
 
 if __name__ == "__main__":

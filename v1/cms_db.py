@@ -36,6 +36,7 @@ DEFAULT_SETTINGS = {
     "myNames": [], "anythingllmCredentialsFile": "anythingllm.json", "anythingllmWorkspace": "cms-tagger",
     "llmBodyChars": 2000, "todoDays": 7, "todoAfterScan": True,
     "translateAfterScan": True, "lemonadeUrl": "http://127.0.0.1:13355",
+    "lemonadeArgs": "-ngl 99", "translateParallel": 2,
     "ticketSenders": ["azuredevops@microsoft.com", "zendesk.com"], "alwaysAsk": [],
     "centralDatabase": "central_db", "problemDays": 60,
 }
@@ -56,6 +57,8 @@ def read_settings():
         settings["database"] = os.environ["CMS_DATABASE"]
     if os.environ.get("CMS_CENTRAL_DATABASE"):      # made-up billing lists to go with it
         settings["centralDatabase"] = os.environ["CMS_CENTRAL_DATABASE"]
+    if os.environ.get("CMS_ATTACHMENTS"):           # and a folder with made-up pictures
+        settings["attachmentsPath"] = os.environ["CMS_ATTACHMENTS"]
     return settings
 
 
@@ -850,6 +853,12 @@ def find_text(conn, our_domains, text, not_party=None, limit=50):
     return {"emails": emails, "total": total}
 
 
+def _teams_chat(email):
+    """A Teams 'x sent a message' notification: it says nothing about who the email is for, so it is never offered."""
+    return ("sent a message" in str(email.get("subject") or "").lower()
+            and system_kind(email.get("from_email"), email.get("from_name")) == "Teams")
+
+
 def unclassed(conn, our_domains, limit=20, ids=None, text=""):
     """The newest emails that are on no company's list and are not reports: what 'client / SSP / other / report' can
     be put on. Each says in `match` which domain (or address) classing it would add. ids: only these;
@@ -879,6 +888,8 @@ def unclassed(conn, our_domains, limit=20, ids=None, text=""):
         for email_id, role, address, domain in cur.fetchall():
             found.setdefault(email_id, []).append((role, address, domain))
         for r in chunk:
+            if _teams_chat(r):
+                continue
             addresses = found.get(r["id"], [])
             listed = any(key in owned for _role, address, domain in addresses
                          for key in [address] + [".".join(domain.split(".")[i:]) for i in range(domain.count("."))])
@@ -1019,7 +1030,7 @@ def get_email(conn, email_id):
     if not found:
         return None
     email = found[0]
-    cur.execute("SELECT file_name, kind, size_bytes, saved_path FROM attachments WHERE email_id = %s ORDER BY id",
+    cur.execute("SELECT id, file_name, kind, size_bytes, saved_path FROM attachments WHERE email_id = %s ORDER BY id",
                 (email["id"],))
     email["files"] = _rows(cur)
     cur.execute("SELECT s.sender, s.shape, r.status FROM email_shapes s "
@@ -1033,6 +1044,29 @@ def get_email(conn, email_id):
                     (found[0]["sender"], found[0]["shape"]))
         email["report"]["count"] = cur.fetchone()[0]
     return email
+
+
+IMAGE_TYPES = ((b"\x89PNG\r\n\x1a\n", "image/png"), (b"\xff\xd8\xff", "image/jpeg"))
+MAX_IMAGE_BYTES = 15 * 1024 * 1024
+
+
+def attachment_image(conn, attachment_id, root):
+    """(bytes, content type) of a PNG or JPEG the scanner saved, to show on the email. The file is found by its id in
+    `attachments` (never by a path from the page), must lie under `root` and must really start like a PNG / JPEG.
+    ValueError when not."""
+    cur = conn.cursor()
+    cur.execute("SELECT saved_path, kind FROM attachments WHERE id = %s", (int(attachment_id),))
+    row = cur.fetchone()
+    if not row or row[1] != "picture":
+        raise ValueError("no such picture")
+    path, base = Path(row[0]).resolve(), Path(root).resolve()
+    if not path.is_relative_to(base) or not path.is_file() or path.stat().st_size > MAX_IMAGE_BYTES:
+        raise ValueError("no such picture")
+    data = path.read_bytes()
+    for magic, ctype in IMAGE_TYPES:
+        if data.startswith(magic):
+            return data, ctype
+    raise ValueError("not a PNG or JPEG")
 
 
 # ---------------------------------------------------------------- domains not on the list yet

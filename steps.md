@@ -22,7 +22,7 @@ restrictions
       python server.py
       (page: http://127.0.0.1:8770)
 
-version: v 1.0.13
+version: v 1.0.18
 
 How this file is laid out: newest requests first, then what is still open (grouped by subject), then the goals,
 then what was done earlier (older at the bottom).
@@ -30,6 +30,124 @@ then what was done earlier (older at the bottom).
 ==================================================================================================================
 1. NEWEST REQUESTS (newest first)
 ==================================================================================================================
+
+v 1.0.18
+
+- ✓ ask > status >> anything llm seems to not be responding now. timing out. Can you check what the problem is? it mentions an api key...
+  - answer: the key is fine (the app's own check reached AnythingLLM and read the workspace). The timeout is the model:
+    AnythingLLM's model is now Qwen3.5-4B (Settings > LLM), a model that thinks for 1,000+ words before answering, on the
+    engine's default load (part on the processor, 3-9 words/s): minutes per answer, longer than the app waits (5 min), and
+    requests queue behind each other (one at a time). The '/no_think' in our prompt is a Qwen3 switch; Qwen3.5 ignores it.
+    Earlier scans (17 Dec) answered in seconds each.
+  - ✓ the message said 'check its API key' for any failure: now it says refused key (401/403), too slow, or not running.
+  - ✓ fix (you chose 'ask the engine directly'): the to-do, status and problems questions now go straight to AnythingLLM's
+    model engine, like translating: Qwen3.5-4B (else Gemma 4B, else Qwen 8B) with thinking off, every layer on the graphics
+    card, a window of 12,288 words for whole conversations. Made-up emails: a to-do question 1-8 s (was 5 minutes and a
+    timeout), a 4,600-word conversation 2 s. Translating and these questions can run at the same time: the engine holds one
+    model, so a question waits until the answers on their way are done, then the model is swapped (a status question
+    during a translation took 23 s in a test, all of it answered). The AnythingLLM key is no longer needed while the engine
+    answers; if the engine is off, the AnythingLLM workspace is asked as before. AnythingLLM's own chat is unchanged.
+
+v 1.0.17
+
+
+- ✓ ask
+  - ✓ teams azure tickets
+    - ✓ filters shoulw be to the right of the assign / none of these buttons (spaced with a button width)
+    - ✓ filters doesnt seem to apply to the teams list (those with names are still showing - unless that is not what is meant to happen ?)
+      - answer: they do apply (tested: with both unticked only the emails waiting for you show; ticking 'Show assigned'
+        adds the ones that already have a company, 'Show ignored' the ones you said 'None of them' to). What still shows
+        in the Names column are the '+ Company' buttons: those are not assigned, they are suggestions (the email
+        names that company in its subject or text, but it names two, or you have not picked yet). Click one to
+        assign it. If you meant those too should be hidden, say so: I can add a third tick for them.
+  - ✓ not on list
+    - ✓ emails with attachments of jpg and png
+      - ✓ possible to show them in a div, inside the email div, dropdown of the attachments, once selected displays underneath the selector
+      - note: 'Show images' still switches it on / off. The dropdown lists the pictures by file name; none is shown until
+        you pick one. Click the picture for full size.
+- ✓ to-do
+  - ✓ look for to-dos button
+    - ✓ style like the menu items, gradient, but light blue
+- ✓ check all buttons that have a colour are using the similar style to the menu buttons, ie with a gradient and an edge. however what ever colour they aren the gradient should reflect that. possibly hold a few set gradients in the css?
+  - note: five colour sets are held at the top of style.css (purple = the menu, blue, light blue, light green, red; dark mode
+    has its own shades in dark.css). A button takes one with `btn3d btn-<colour>`. Now using them: Scan now (blue),
+    Re-check the mapping and Apply (light green), Translate to English (purple), Look for to-dos (light blue), every
+    'primary' button (Assign, Apply tag to them, Find problems: blue), every Stop (red) and the finance money button
+    (green). Plain buttons (Save, Remove, Done, Clear...) stay as they were: say if any of those should get a colour.
+
+v 1.0.16
+
+- ✓ ssps and clients
+  - ✓ when saving an update, replace the save button with a spinning icon, revert back once saved
+- ✓ ask
+  - ✓ not on list
+    - ✓ ignore emails including 'sent a message' in the subject and from teams
+      - note: Teams 'x sent a message' notifications are no longer offered there. Other Teams / Azure emails still are
+        when an address on them is unknown: say if those should go too.
+    - ✓ always show the assigning - 0 selected area
+      - note: Apply is greyed out until something is ticked.
+    - ✓ style the apply button to be like the menu ones, but in light green (with the gradient)
+    - ✓ add an checkbox option (one button space from apply) which you can show/hide images in the emails - default show
+      - ✓ on the email display, if the attachment is a png or jpg, can we see them on the email - show if the option is selected
+      - note: 'Show images' next to Apply. It covers every opened email (kept in the browser). The pictures are the ones
+        the scan saved (screenshot-sized, not signature logos); click one for full size. They are served by id only,
+        checked to be a real PNG / JPEG under the attachments folder, and never run.
+- ✓ check that the translation via anything llm is utilising the translation model instead of the normal one. perhaps grab some email text and time as a test? Let me know the results (atm estimated time to process all 600+ emails is 12 hours and climbing)
+  - answer: it was already using the small translation model, not AnythingLLM's normal one: 60 of the 69 translations
+    done so far are by Qwen3.5-4B (the 4 by the Qwen3 8B were before the switch; 5 are older, model not recorded). No
+    Gemma or other translation-only model is downloaded, so Qwen3.5-4B is the first of the list that is there.
+  - answer: the slowness was how it was loaded. The engine's default leaves 1 GB of the 4 GB card free and runs the rest of
+    the model on the processor: 9 tokens/s. With every layer on the card (`-ngl 99`) it is 36-38 tokens/s; with two emails
+    at a time about 56 tokens/s in all. Timed on made-up Dutch (1,274 characters): 28.5 s as it was, 7.0 s all layers on
+    the card, 9.0 s for two at once (4.5 s each). 8 made-up emails: 20 s one at a time, 10 s two at a time.
+  - answer: 601 emails wait (596,000 characters, about 990 each). At the old speed that is 5 hours or more of pure
+    writing; now about an hour (page estimate starts at 6 s each, then follows the real speed). Built: the engine is loaded
+    with `-ngl 99` and `--parallel 2` (settings `lemonadeArgs`, `translateParallel`; 3 at once fits too but leaves almost
+    no graphics memory). If the card is too full for that it falls back to the engine's own choice. Not possible: the
+    engine does not allow switching off the picture (vision) part of the model.
+  - ✓ is there a free option with google translate? worth checking?
+    - answer: the official Google Cloud Translation API gives the first 500,000 characters a month free, then $20 per
+      million: this backlog would be about $2 over the free part. There are free unofficial web routes too (no key, but
+      rate limited and against their terms). Both send every email's text to Google, which is against 'only remain local',
+      so it is NOT built (the code refuses an engine that is not on this PC).
+    - tried (you said yes): the Gemma 4B. There was no Gemma on this PC (AnythingLLM's list, its storage folder, Ollama and
+      LM Studio were checked), so Gemma-3-4b-it (3.3 GB, Hugging Face via AnythingLLM's own engine, 1 minute) was
+      downloaded. The engine offers no translation-only model (no TranslateGemma, no Opus-MT) and Opus-MT would need extra
+      libraries, so that was not tried. Same prompt, same settings, made-up Dutch / German / French, 12 texts two at a
+      time after warm-up: Gemma 2.0 s each (325 characters/s), Qwen3.5-4B 2.5 s each (271): Gemma about 20% faster. 8 made-up
+      emails through the real pipeline: Gemma 8-9 s, Qwen 10 s. Quality is about level (Qwen wrote 'Dear Vera' where Gemma
+      wrote 'Best Vera' for 'Beste Vera'; Gemma wrote 'accounting' where Qwen wrote 'administration'); neither added or
+      dropped content. It is first in your order, so it is now what translates, with no code change. After the model is
+      loaded fresh, the first minute is slower (it was 40 s for 8 emails once). For the 601 waiting emails: about 35 minutes.
+
+v 1.0.15
+
+- ✓ ask
+  - ✓ teams azure section
+    - ✓ always show the selected, pick company etc
+    - ✓ add a toggle/filter checkbox for the already have names assigned
+      - note: 'Show assigned (n)', off by default.
+    - ✓ add an option to show ignored (checkbox filter) or hide (default)
+    - ✓ if the none of them is selected, remove all assigned names, mark as ignored.
+      - note: a company that was there by an address on the email is taken off too.
+    - ✓ if a company is selected, add it to the names, mark as not ignored
+      - note: an email can now have several. To swap a wrong one: 'None of them', then pick the right one (or 'Not
+        theirs' on the company's page).
+
+v 1.0.14
+
+- ✓ title and menu bar
+  - ✓ can we keep that at the top of the page, scroll the lower part
+  - ✓ may be a hovering pop up arrow to the top, in the bottom right corner
+    - ✓ when clicked, returns the page to the top
+    - note: the arrow appears once the page is scrolled a little. Picking a tab also starts it at its top.
+- ✓ ssps and clients
+  - ✓ mapped
+    - ✓ lets make it a div, scrollable, max height 600px and collapsable
+  - ✓ domains not listed / not mapped
+    - ✓ div, scrollable, 600px max height
+    - note: under the cog. The column names stay in view inside each box. 'Mapped' starts open. The domains box still
+      holds the busiest 50 (the filter finds the others).
 
 v 1.0.13
 

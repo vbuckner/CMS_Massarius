@@ -25,7 +25,7 @@
     GET  /api/find?q=&not_party=    emails with the text in From, To, Cc or Subject (the second half of a search)
     GET  /api/translations          the background translating: running, how many left, about how long
     POST /api/translations/start | /api/translations/stop
-    GET  /api/systemmail            Teams / Azure / ticket emails with no company yet, with the ones they name
+    GET  /api/systemmail?assigned=&ignored=   Teams / Azure / ticket emails: waiting, plus those asked for
     POST /api/systemmail/assign     {"email_ids", "party"}  |  /api/systemmail/skip {"email_ids"}
     GET  /api/unclassed             the last 20 emails that are on no company's list and are not reports
     POST /api/unclassed/apply       {"email_ids", "kind": "client" | "ssp" | "other" | "report", "name"}
@@ -43,6 +43,7 @@
     POST /api/domains/ignore        {"domain": "...", "ignore": true}
     GET  /api/emails/<id>           one email with its text and saved files
     GET  /open/<id>                 opens that email in Outlook
+    GET  /attachment/<id>           a saved PNG / JPEG picture of an email (found by id, checked), to show in the preview
     POST /api/scan                  {"mailboxes": [...], "days": n}  starts scan.py
     GET  /api/scan?since=n          is a scan running, the log after byte n, the latest run
     POST /api/scan/stop             {"force": false}  the Stop button
@@ -142,7 +143,7 @@ def stop_scan(conn, force=False):
 # "Translate to English" on the Scan tab: everything held that is not English, in the background
 _english = {"thread": None, "stop": threading.Event(), "total": 0, "handled": 0, "done": 0, "model": "", "message": "",
             "started": 0.0}
-SECONDS_EACH = 8                                    # the guess before the first one is done
+SECONDS_EACH = 6                                    # the guess before the first one is done
 
 
 def english_running():
@@ -342,6 +343,23 @@ class Handler(BaseHTTPRequestHandler):
             ctype += "; charset=utf-8"
         self.send(200, path.read_bytes(), ctype)
 
+    def attachment(self, attachment_id):
+        """A picture the scanner saved. The file comes from outside: only PNG / JPEG, shown as a picture and nothing else."""
+        conn = cms_db.connect()
+        try:
+            data, ctype = cms_db.attachment_image(conn, attachment_id, cms_db.read_settings()["attachmentsPath"])
+        except ValueError:
+            return self.send(404, b"not found", "text/plain; charset=utf-8")
+        finally:
+            conn.close()
+        self.send_response(200)
+        for name, value in (("Content-Type", ctype), ("Content-Length", str(len(data))),
+                            ("Cache-Control", "private, max-age=3600"), ("X-Content-Type-Options", "nosniff"),
+                            ("Content-Security-Policy", "sandbox; default-src 'none'")):
+            self.send_header(name, value)
+        self.end_headers()
+        self.wfile.write(data)
+
     def open_email(self, email_id):
         conn = cms_db.connect()
         try:
@@ -372,6 +390,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.static(parts[1])
             if parts[0] == "open" and len(parts) == 2:
                 return self.open_email(int(parts[1]))
+            if parts[0] == "attachment" and len(parts) == 2:
+                return self.attachment(int(parts[1]))
             if parts[0] != "api":
                 return self.fail(404, "not found")
             settings = cms_db.read_settings()
@@ -385,7 +405,7 @@ class Handler(BaseHTTPRequestHandler):
                 ours = settings["ourDomains"]
                 if parts[1:] == ["info"]:
                     return self.ok(dict(cms_db.totals(conn), version=RUNNING_VERSION, stale=code_stamp() > STARTED,
-                                        toAssign=len(system_mail.waiting_ids(conn, settings)),
+                                        **dict(zip(("systemHeld", "toAssign"), system_mail.counts(conn, settings))),
                                         mailboxes=settings["mailboxes"],
                                         days=settings["days"], kinds=cms_db.KINDS, elevated=diagnose.is_elevated(),
                                         adminFix=diagnose.ADMIN_FIX, folder=str(cms_db.ROOT),
@@ -426,7 +446,8 @@ class Handler(BaseHTTPRequestHandler):
                 if parts[1:] == ["translator"]:
                     return self.ok(translate.in_use(settings))
                 if parts[1:] == ["systemmail"]:
-                    return self.ok(system_mail.waiting(conn, settings))
+                    return self.ok(system_mail.listing(conn, settings, query.get("assigned") == "1",
+                                                       query.get("ignored") == "1"))
                 if parts[1:] == ["unclassed"]:
                     return self.ok({"emails": cms_db.unclassed(conn, ours, text=query.get("q", ""))})
                 if parts[1:] == ["find"]:

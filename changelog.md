@@ -2,6 +2,33 @@
 
 Newest first. One entry per version (the `version:` line in steps.md). Up to v 0.0.14: see `v0/changelog.md`.
 
+## v 1.0.18 (2026-12-18)
+- To-dos, status and problems ask the model engine directly (thinking off, on the graphics card): seconds instead of
+  timeouts. Qwen 4B reads, Gemma translates; they wait for each other instead of colliding.
+- The AnythingLLM error no longer always blames the API key: it now says refused key, too slow to answer, or not running.
+
+## v 1.0.17 (2026-12-18)
+- Coloured buttons all share the menu's look (gradient, edge, lean) from five colour sets in style.css / dark.css:
+  Scan blue, Look for to-dos light blue, Apply / Re-check light green, Stop red, Translate purple.
+- Teams / Azure: the Show assigned / Show ignored ticks sit next to the Assign / None of them buttons.
+- Not on your list: an email's pictures are in a dropdown; the picked one shows underneath it.
+- Translating: Gemma 3 4B downloaded and first in the order (about 20% faster than Qwen 4B).
+
+## v 1.0.16 (2026-12-18)
+- Translating is about four times faster: the model is loaded with every layer on the graphics card, two emails at a
+  time (settings `lemonadeArgs`, `translateParallel`).
+- SSPs & clients: Save shows a spinner while saving. Not on your list: the assigning bar is always shown, Apply is light
+  green, Teams 'sent a message' notifications are left out, and a 'Show images' tick shows the PNG / JPEG pictures
+  saved from an email in its preview.
+
+## v 1.0.15 (2026-12-17)
+- Teams / Azure / ticket emails: the picker is always shown; 'Show assigned' and 'Show ignored' filters; an email can have
+  several companies; 'None of them' takes all off and ignores it.
+
+## v 1.0.14 (2026-12-17)
+- The title and menu stay at the top while the page scrolls; a round arrow bottom right goes back up.
+- Cog > SSPs & clients: the list ('Mapped', collapsable) and the unmapped domains each scroll in a 600px box.
+
 ## v 1.0.13 (2026-12-17)
 - Teams, Azure and ticket emails are put on a company by the name in them; the unclear ones are picked on Ask. Microsoft
   and zendesk.com domains cannot be added to a company.

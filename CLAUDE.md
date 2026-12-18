@@ -52,12 +52,25 @@ small steps unless told otherwise, and an entry in `changelog.md` for each.
   (`translate_new`, the scan's days) and when the page opens one that has none (word lists in `language_of`). It asks
   AnythingLLM's model engine (Lemonade, 127.0.0.1:13355) directly so it can pick the model (`MODELS`: Gemma 4B, Qwen
   4B, Qwen 8B) and turn thinking off; the workspace is the fallback. Kept in `email_translations` with the model.
-  Tests point `lemonadeUrl` at a dead port: never let them reach the real engine.
+  Loaded with `lemonadeArgs` ("-ngl 99": all layers on the 4 GB card, 4x faster than the engine's default fit) and
+  `translateParallel` slots (ctx = 4096 x slots, `--parallel`); Gemma-3-4b-it-GGUF was downloaded (Gemma first in
+  `MODELS`, ~20% faster than Qwen3.5-4B, quality level); `Engine.ensure` reloads when the options differ and
+  falls back to the engine's choice if that does not load. Lemonade refuses `--no-mmproj`; `/unload` takes
+  {"model_name"}. Tests point `lemonadeUrl` at a dead port: never let them reach the real engine.
+- Reading emails (`todo.LocalLLM`, used by to-dos, status, problems): asks `translate.Engine` directly (ANALYSIS_MODELS:
+  Qwen 4B first, ctx 12288, 1 slot, thinking off); AnythingLLM's workspace is only the fallback. Through the workspace
+  Qwen3.5 thought for minutes and timed out ('/no_think' is a Qwen3 switch). All engine users share `Engine._cond` /
+  `_inflight`: a model is swapped only when no answer is in flight.
+- Coloured buttons: `button.btn3d` + `btn-purple|blue|lblue|green|red` (`primary`, `stop`, `money` map to blue, red,
+  green); the colour sets are variables at the top of style.css, dark shades in both blocks of dark.css.
+- Pictures: `GET /attachment/<id>` serves a saved PNG / JPEG found by id in `attachments`, under `attachmentsPath`
+  (`CMS_ATTACHMENTS` overrides it for made-up pictures), checked by its first bytes. Never serve by a path.
 - "Not theirs": `party_excludes` (party, email) leaves an email out of that company's list, counts, problems and
   to-do chips. Keep `party_excludes` and `email_translations` if data is cleared.
 - A match is by address, except Teams / Azure / ticket notifications (`cms_db.system_kind`), which `system_mail.match`
   matches by name (links ignored; exactly one company, else the user picks). `party_includes` how 'name' is recomputed
-  each time; how 'you' and `assign_skips` are the user's choices: keep them if data is cleared. Anything that lists a
+  each time; how 'you' and `assign_skips` (= ignored) are the user's choices: keep them if data is cleared. `assign`
+  adds a company and turns found names into 'you'; `skip` takes all off (address ones via `party_excludes`). Anything that lists a
   company's emails must go through `cms_db._belonging` / `_parties_of`, not `party_matches` alone.
 - Problems (`problems.py`): one conversation at a time (first email, else whole; then "is it over?"). Asking for both
   in one question got solved ones wrong; after changing a prompt, re-test on made-up conversations with known answers.

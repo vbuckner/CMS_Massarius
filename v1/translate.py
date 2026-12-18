@@ -4,13 +4,17 @@ After a scan the new non-English emails are translated, and the page asks for on
 yet. The translation is kept in MySQL, so each email is done once.
 
 The model: AnythingLLM's own model engine (Lemonade, on this PC) lists what is downloaded; the first of MODELS that is
-there is used (a Gemma 4B, else a Qwen 4B, else a Qwen 8B), with "thinking" off. When the engine does not answer, the
+there is used (a Gemma 4B, else a Qwen 4B, else a Qwen 8B), with "thinking" off. It is loaded with every layer on the
+graphics card (`lemonadeArgs`, "-ngl 99": by default the engine leaves a gigabyte free and runs the rest on the processor,
+which made a 4B model about four times slower on this 4 GB card) and with `translateParallel` emails at a time. When the engine does not answer, the
 AnythingLLM workspace is asked, as before. Only the email's own text is translated (not the earlier messages quoted under it, not a disclaimer), cut at
 LIMIT characters. English is recognised by word lists, because the model does not reliably answer "already English".
 Nothing here prints text: only counts."""
+import concurrent.futures
 import contextlib
 import json
 import re
+import threading
 import time
 import urllib.request
 from datetime import datetime, timedelta
@@ -21,12 +25,17 @@ import todo
 
 LIMIT = 3000                    # characters of one email that are translated
 CONTEXT = 4096                  # the model is loaded small: it only has to hold one email and its translation
+MAX_PARALLEL = 3                # emails at a time: more does not fit in 4 GB of graphics memory
+ANALYSIS_CONTEXT = 12288        # the to-do / status / problems questions hold whole conversations
 FOREIGN = ("nl", "de", "fr")
 
 # which of the downloaded models translates: the first of these that is there ("4b" is not "14b" or "0.4b")
 MODELS = [("Gemma 4B", r"gemma.*?(?<![\d.])e?4b(?![a-z0-9])"),
           ("Qwen 4B", r"qwen.*?(?<![\d.])4b(?![a-z0-9])"),
           ("Qwen 8B", r"qwen.*?(?<![\d.])8b(?![a-z0-9])")]
+# reading emails (to-dos, status, problems): the Qwen 4B first (it follows the JSON format best), the 8B last because
+# it does not fit on the graphics card
+ANALYSIS_MODELS = [MODELS[1], MODELS[0], MODELS[2]]
 
 SYSTEM = ("Translate the email text you are given into English. Keep names, numbers, amounts, dates, links and the line "
           "breaks as they are; do not add, explain or summarise anything. Reply with the translation only. If the text "
@@ -58,22 +67,30 @@ def language_of(text):
     return "en" if scores["en"] >= 3 else ""
 
 
-def pick_models(listed):
+def pick_models(listed, order=MODELS):
     """The ids of the downloaded models that can translate, the preferred first. listed: the engine's model list."""
     ids = [str(m.get("id") or "") for m in listed or []
            if m.get("downloaded", True) and "embeddings" not in (m.get("labels") or [])]
     picked = []
-    for _name, pattern in MODELS:
+    for _name, pattern in order:
         picked += [i for i in sorted(ids) if i not in picked and re.search(pattern, i, re.I)]
     return picked
 
 
 class Engine:
-    """AnythingLLM's model engine (Lemonade) on this PC."""
-    def __init__(self, settings):
+    """AnythingLLM's model engine (Lemonade) on this PC. One model is loaded at a time, so every user of it in this
+    program (translating, to-dos, status, problems) goes through `ask`: a model is only swapped when nothing is being
+    answered."""
+    _cond = threading.Condition()
+    _inflight = 0
+
+    def __init__(self, settings, slots=None, context=CONTEXT):
         self.url = (settings.get("lemonadeUrl") or "http://127.0.0.1:13355").rstrip("/")
         if urlparse(self.url).hostname not in ("localhost", "127.0.0.1", "::1"):
             raise RuntimeError("lemonadeUrl is not this PC: emails are not sent anywhere else")
+        self.args = str(settings.get("lemonadeArgs") or "").strip()
+        self.slots = max(1, min(MAX_PARALLEL, int(slots or settings.get("translateParallel") or 1)))
+        self.context = context
 
     def _call(self, path, body=None, timeout=300):
         req = urllib.request.Request(self.url + "/api/v1" + path, headers={"Content-Type": "application/json"},
@@ -81,21 +98,55 @@ class Engine:
         with urllib.request.urlopen(req, timeout=timeout) as resp:
             return json.loads(resp.read().decode("utf-8") or "{}")
 
-    def models(self):
+    def models(self, order=MODELS):
         """What can translate here, the preferred first; [] when the engine does not answer."""
         try:
-            return pick_models(self._call("/models", timeout=10).get("data"))
+            return pick_models(self._call("/models", timeout=10).get("data"), order)
         except (OSError, ValueError):
             return []
 
+    def _options(self):
+        return {"ctx_size": self.context * self.slots, "llamacpp_args": f"{self.args} --parallel {self.slots}".strip()}
+
+    def _loaded_as_wanted(self, model):
+        loaded = {m.get("model_name"): m.get("recipe_options") or {}
+                  for m in self._call("/health", timeout=15).get("all_models_loaded") or []}
+        return model in loaded and all(loaded[model].get(k) == v for k, v in self._options().items())
+
+    def ensure(self, model):
+        """The model is loaded the way this user of the engine wants it. Another model, or this one loaded otherwise (by
+        AnythingLLM itself), is replaced. When every layer does not fit on the graphics card the engine is left to decide."""
+        loaded = {m.get("model_name") for m in self._call("/health", timeout=15).get("all_models_loaded") or []}
+        if self._loaded_as_wanted(model):
+            return
+        if model in loaded:
+            self._call("/unload", {"model_name": model})
+        try:
+            self._call("/load", dict(self._options(), model_name=model))
+        except OSError:
+            if not self.args:
+                raise
+            self.args = ""
+            self._call("/load", dict(self._options(), model_name=model))
+
     def ask(self, model, system, user):
-        loaded = [m.get("model_name") for m in self._call("/health", timeout=15).get("all_models_loaded") or []]
-        if model not in loaded:
-            self._call("/load", {"model_name": model, "ctx_size": CONTEXT})
-        got = self._call("/chat/completions", {
-            "model": model, "temperature": 0, "max_tokens": 2000, "chat_template_kwargs": {"enable_thinking": False},
-            "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}]})
-        return got["choices"][0]["message"]["content"]
+        cls = Engine
+        with cls._cond:
+            while not self._loaded_as_wanted(model):
+                if cls._inflight == 0:
+                    self.ensure(model)
+                    break
+                cls._cond.wait(2)                      # somebody else's answers are on their way: do not pull the model away
+            cls._inflight += 1
+        try:
+            got = self._call("/chat/completions", {
+                "model": model, "temperature": 0, "max_tokens": 2000, "chat_template_kwargs": {"enable_thinking": False},
+                "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}]})
+            return got["choices"][0]["message"]["content"]
+        finally:
+            with cls._cond:
+                cls._inflight -= 1
+                cls._cond.notify_all()
 
 
 def translators(settings):
@@ -160,34 +211,57 @@ def waiting(conn, days=None):
 
 
 def translate_new(conn, settings, days, say, stop=lambda: False, candidates=None, progress=lambda _now: None,
-                  lock=None):
+                  lock=None, workers=None):
     """After a scan (days), or for everything held that waits (days None). Counts only in the lines it says. Gives up
-    after three failures in a row. progress: {"total", "handled", "done", "model"} after each email."""
+    after three failures in a row. progress: {"total", "handled", "done", "model"} after each email.
+    workers: emails at a time (the model engine's own, `translateParallel`; one when a given model is asked, as the tests
+    do, or when the AnythingLLM workspace answers). With more than one, `lock` is not used."""
     ids = waiting(conn, days)
     if not ids:
         say("translations: nothing new that is not English")
         return 0
+    ours = candidates is None
     candidates = candidates or translators(settings)
-    say(f"translations: {len(ids)} email(s) not in English, with {candidates[0][0]}")
-    done, failed, started, last = 0, 0, time.time(), ""
-    progress({"total": len(ids), "handled": 0, "done": 0, "model": candidates[0][0]})
-    for n, email_id in enumerate(ids, 1):
-        if stop():
-            break
+    if workers is None:
+        workers = int(settings.get("translateParallel") or 1) if ours and candidates[0][0] != "AnythingLLM" else 1
+    workers = max(1, min(MAX_PARALLEL, workers))
+    say(f"translations: {len(ids)} email(s) not in English, with {candidates[0][0]}"
+        + (f", {workers} at a time" if workers > 1 else ""))
+    started, model = time.time(), candidates[0][0]
+    count = {"done": 0, "handled": 0, "failed": 0, "last": ""}
+    halt = threading.Event()
+    guard = threading.Lock()
+    progress({"total": len(ids), "handled": 0, "done": 0, "model": model})
+
+    def work(email_id):
+        if halt.is_set() or stop():
+            return
+        own = conn if workers == 1 else cms_db.connect(settings)        # a connection is for one thread
+        error = ""
         try:
-            with lock or contextlib.nullcontext():
-                translate(conn, settings, email_id, candidates=candidates)
-            done, failed = done + 1, 0
+            with (lock if workers == 1 and lock else contextlib.nullcontext()):
+                translate(own, settings, email_id, candidates=candidates)
         except (RuntimeError, ValueError) as err:
-            failed, last = failed + 1, str(err)
-            if failed >= 3:
-                break
-        progress({"total": len(ids), "handled": n, "done": done, "model": candidates[0][0]})
-        if n % 5 == 0 and n < len(ids):
-            say(f"  {n} of {len(ids)} done")
-    say(f"translations: {done} of {len(ids)} translated to English in {int(time.time() - started)} s"
-        + (f" - {last}" if last else ""))
-    return done
+            error = str(err) or "not translated"
+        finally:
+            if own is not conn:
+                own.close()
+        with guard:
+            count["handled"] += 1
+            count["done"], count["failed"] = (count["done"], count["failed"] + 1) if error else (count["done"] + 1, 0)
+            count["last"] = error or count["last"]
+            if count["failed"] >= 3:
+                halt.set()
+            progress({"total": len(ids), "handled": count["handled"], "done": count["done"], "model": model})
+            if count["handled"] % 5 == 0 and count["handled"] < len(ids):
+                say(f"  {count['handled']} of {len(ids)} done")
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
+        for future in [pool.submit(work, email_id) for email_id in ids]:
+            future.result()
+    say(f"translations: {count['done']} of {len(ids)} translated to English in {int(time.time() - started)} s"
+        + (f" - {count['last']}" if count["last"] else ""))
+    return count["done"]
 
 
 def cached(conn, email_id):

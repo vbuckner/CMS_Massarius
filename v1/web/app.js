@@ -67,9 +67,14 @@ function showTab(name) {
   if (name === "ask") { ask(); if (state.party) showParty(state.party, state.offset); }
 }
 document.querySelectorAll(".tabs button").forEach((b) => b.addEventListener("click", () => {
+  window.scrollTo(0, 0);                            // the menu is always in reach, so a tab starts at its top
   showTab(b.dataset.tab);
   loadInfo().catch(showError);
 }));
+
+// back to the top: an arrow, bottom right, once the page is scrolled
+window.addEventListener("scroll", () => { $("#to-top").hidden = window.scrollY < 200; }, { passive: true });
+$("#to-top").addEventListener("click", () => window.scrollTo({ top: 0, behavior: "smooth" }));
 
 // the pages under the cog
 function showSub(name) {
@@ -92,7 +97,7 @@ async function loadInfo() {
   $("#todo-tab-n").hidden = !info.suggested;
   if ($("#unclassed").open) loadUnclassed();
   $("#m-n").textContent = String(info.toAssign || 0);
-  $("#systemmail").hidden = !info.toAssign && !$("#systemmail").open;
+  $("#systemmail").hidden = !info.systemHeld;
   if ($("#systemmail").open) loadSystemMail();
   if (!state.daysSet) { state.daysSet = true; $("#t-days").value = info.todoDays; }
   const back = info.oldest ? Math.ceil((Date.now() - new Date(String(info.oldest).replace(" ", "T"))) / 86400000) : 0;
@@ -108,16 +113,22 @@ async function loadInfo() {
 }
 
 // ------------------------------------------------ Teams / Azure emails that name no company, or several
+let systemAsk = 0;
 async function loadSystemMail() {
+  const mine = ++systemAsk;
   const box = $("#m-box");
-  const data = await api("/api/systemmail").catch((err) => { box.replaceChildren(notLoaded(err)); return null; });
+  const query = `?assigned=${state.sysAssigned ? 1 : 0}&ignored=${state.sysIgnored ? 1 : 0}`;
+  const data = await api("/api/systemmail" + query).catch((err) => { box.replaceChildren(notLoaded(err)); return null; });
   if (!data) return;
   const parties = (await api("/api/parties").catch(() => [])).slice().sort((a, b) => a.name.localeCompare(b.name));
+  if (mine !== systemAsk) return;
   const emails = data.emails;
   const all = el("input", { type: "checkbox", title: "Select / deselect them all" });
   const boxes = emails.map(() => el("input", { type: "checkbox", title: "Select" }));
   const pick = el("select", { title: "Whose the ticked ones are" }, el("option", { value: "" }, "pick a company..."),
     parties.map((p) => el("option", { value: String(p.id) }, p.name)));
+  pick.value = state.sysPick || "";
+  pick.addEventListener("change", () => { state.sysPick = pick.value; });
   const count = el("b", {});
   const picked = () => emails.filter((e, i) => boxes[i].checked);
   const send = async (path, body) => {
@@ -128,45 +139,61 @@ async function loadSystemMail() {
       if (state.party) showParty(state.party, state.offset);
     } catch (err) { showError(err); }
   };
-  const bar = el("div", { class: "bulk", hidden: true }, count, pick,
-    el("button", { type: "button", class: "primary", onclick: () => {
-      if (!pick.value) return showError(new Error("Pick a company first."));
-      send("/api/systemmail/assign", { email_ids: picked().map((e) => e.id), party: Number(pick.value) });
-    } }, "Assign"),
-    el("button", { type: "button", title: "They belong to nobody on your list: stop asking", onclick: () =>
-      send("/api/systemmail/skip", { email_ids: picked().map((e) => e.id) }) }, "None of them"));
+  const assign = el("button", { type: "button", class: "primary", title: "Add this company to the ticked emails", onclick: () => {
+    if (!pick.value) return showError(new Error("Pick a company first."));
+    send("/api/systemmail/assign", { email_ids: picked().map((e) => e.id), party: Number(pick.value) });
+  } }, "Assign");
+  const none = el("button", { type: "button", title: "Take every company off the ticked emails and ignore them", onclick: () =>
+    send("/api/systemmail/skip", { email_ids: picked().map((e) => e.id) }) }, "None of them");
+  const filtersAt = el("span", {});
+  const bar = el("div", { class: "bulk" }, count, pick, assign, none, filtersAt);
   const draw = () => {
     const n = picked().length;
     all.checked = n > 0 && n === emails.length;
     all.indeterminate = n > 0 && n < emails.length;
-    bar.hidden = !n;
+    assign.disabled = none.disabled = !n;
     count.textContent = `${n} selected`;
   };
   all.addEventListener("change", () => { boxes.forEach((b) => { b.checked = all.checked; }); draw(); });
+  const show = (key, label, n) => {
+    const tick = el("input", { type: "checkbox" });
+    tick.checked = !!state[key];
+    tick.addEventListener("change", () => { state[key] = tick.checked; loadSystemMail(); });
+    return el("label", {}, tick, ` ${label} (${n})`);
+  };
+  filtersAt.replaceWith(el("span", { class: "sys-filters" }, show("sysAssigned", "Show assigned", data.assigned),
+    show("sysIgnored", "Show ignored", data.ignored)));
+  const why = { name: "found by its name", you: "picked by you", address: "by an address on it" };
   const rows = emails.map((e, i) => {
     boxes[i].addEventListener("change", draw);
     const pickCell = el("td", { class: "pick" }, boxes[i]);
     pickCell.addEventListener("click", (ev) => ev.stopPropagation());
-    const named = el("td", {}, e.candidates.length ? e.candidates.map((c) => el("button", { type: "button", class: "small",
-      title: "It names " + c.name + " (" + c.why + "): assign it", onclick: (ev) => { ev.stopPropagation(); send("/api/systemmail/assign", { email_ids: [e.id], party: c.id }); } }, c.name))
-      : el("span", { class: "muted" }, "nobody"));
-    const row = el("tr", { class: "clickable", title: "Show the text" },
+    const names = el("td", {},
+      e.names.map((n) => el("span", { class: "count-chip assigned", title: "On this company's list: " + why[n.how] }, n.name)),
+      e.candidates.map((c) => el("button", { type: "button", class: "small", title: "It names " + c.name + " (" + c.why + "): add it",
+        onclick: (ev) => { ev.stopPropagation(); send("/api/systemmail/assign", { email_ids: [e.id], party: c.id }); } }, "+ " + c.name)),
+      e.ignored ? el("span", { class: "muted" }, "ignored ") : null,
+      !e.ignored && !e.names.length && !e.candidates.length ? el("span", { class: "muted" }, "nobody") : null);
+    const row = el("tr", { class: "clickable" + (e.ignored ? " ignored-row" : ""), title: "Show the text" },
       pickCell,
       el("td", { class: "when" }, short(e.received_at)),
       el("td", {}, el("span", { class: "dir" }, e.kind)),
       el("td", {}, e.subject || "(no subject)"),
-      named,
+      names,
       el("td", { class: "acct" }, boxLabels(e)),
       el("td", {}, e.can_open ? el("a", { class: "open", href: "/open/" + e.id, target: "_blank", rel: "noopener",
         title: "Open in Outlook (Outlook marks it as read)", onclick: (ev) => ev.stopPropagation() }, "Open") : null));
     row.addEventListener("click", () => togglePreview(row, e.id));
     return row;
   });
-  box.replaceChildren(
+  const scrolled = box.querySelector(".box600")?.scrollTop || 0;
+  box.replaceChildren(bar,
     data.total > emails.length ? el("p", { class: "muted later" }, `The latest ${emails.length} of ${data.total}.`) : "",
-    emails.length ? el("div", {}, bar, el("div", { class: "scroll" }, el("table", { class: "list emails-table" },
+    emails.length ? el("div", { class: "box600" }, el("table", { class: "list emails-table" },
       el("thead", {}, el("tr", {}, el("th", { class: "pick" }, all), ["Date", "", "Subject", "Names", "Mailbox", ""].map((h) => el("th", {}, h)))),
-      el("tbody", {}, rows)))) : el("p", { class: "muted later" }, "None waiting."));
+      el("tbody", {}, rows))) : el("p", { class: "muted later" }, "None waiting."));
+  if (scrolled) box.querySelector(".box600").scrollTop = scrolled;
+  draw();
 }
 $("#systemmail").addEventListener("toggle", () => { if ($("#systemmail").open) loadSystemMail(); });
 
@@ -185,13 +212,17 @@ async function loadUnclassed(said) {
   const name = el("input", { type: "text", list: "u-names", maxlength: "120", placeholder: "company (empty: one per address)", autocomplete: "off" });
   const count = el("b", {});
   const picked = () => emails.filter((e, i) => boxes[i].checked);
-  const apply = el("button", { type: "button", class: "primary" }, "Apply");
-  const bar = el("div", { class: "bulk", hidden: true }, count, kind, name, el("datalist", { id: "u-names" }, parties.map((p) => el("option", { value: p.name }))), apply);
+  const apply = el("button", { type: "button", class: "btn3d btn-green" }, "Apply");
+  const images = el("input", { type: "checkbox" });
+  images.checked = !document.body.classList.contains("hide-images");
+  images.addEventListener("change", () => showImages(images.checked));
+  const bar = el("div", { class: "bulk" }, count, kind, name, el("datalist", { id: "u-names" }, parties.map((p) => el("option", { value: p.name }))), apply,
+    el("label", { class: "images-toggle", title: "Show the pictures (png, jpg) saved from an email when you open it" }, images, " Show images"));
   const draw = () => {
     const n = picked().length;
     all.checked = n > 0 && n === emails.length;
     all.indeterminate = n > 0 && n < emails.length;
-    bar.hidden = !n;
+    apply.disabled = !n;
     count.textContent = `${n} selected`;
     name.hidden = kind.value === "report";
   };
@@ -208,7 +239,7 @@ async function loadUnclassed(said) {
       await loadInfo();                 // this reloads the list below as well
       ask();
       if (state.party) showParty(state.party, state.offset);
-    } catch (err) { showError(err); apply.disabled = false; }
+    } catch (err) { showError(err); draw(); }
   });
   const rows = emails.map((e, i) => {
     boxes[i].addEventListener("change", draw);
@@ -229,10 +260,12 @@ async function loadUnclassed(said) {
   });
   box.replaceChildren(
     state.unclassedSaid ? el("p", { class: "said" }, state.unclassedSaid) : "",
-    emails.length ? el("div", {}, bar, el("div", { class: "scroll" }, el("table", { class: "list emails-table" },
+    bar,
+    emails.length ? el("div", { class: "scroll" }, el("table", { class: "list emails-table" },
       el("thead", {}, el("tr", {}, el("th", { class: "pick" }, all), ["Date", "", "From", "Subject", "Mailbox", "Will add", ""].map((h) => el("th", {}, h)))),
-      el("tbody", {}, rows)))) : el("p", { class: "muted later" }, q ? `None of the unlisted emails has "${q}" in From, To, Cc or Subject.`
+      el("tbody", {}, rows))) : el("p", { class: "muted later" }, q ? `None of the unlisted emails has "${q}" in From, To, Cc or Subject.`
       : "Every held email is on a list or is a report."));
+  draw();
 }
 $("#unclassed").addEventListener("toggle", () => {
   if ($("#unclassed").open) loadUnclassed();
@@ -707,7 +740,7 @@ function problemsBox(party) {
   const facts = el("span", { class: "muted latest" });
   const spin = newSpinner("Asking AnythingLLM...");
   const find = el("button", { type: "button", class: "primary", disabled: true }, "Find problems in the emails");
-  const stop = el("button", { type: "button", hidden: true }, "Stop");
+  const stop = el("button", { type: "button", class: "stop", hidden: true }, "Stop");
   const note = el("span", { class: "muted" });
   const list = el("div", {}, el("p", { class: "muted later" }, "Loading..."));
   const fold = el("details", { class: "grp" }, el("summary", {}, "Problems", n, facts),
@@ -781,6 +814,28 @@ function renderParty({ party, emails, offset, page }) {
 }
 
 // the text of an email: when it is not English, the English comes first and the original folds away under it
+// the PNG / JPEG pictures the scanner saved from an email; the "Show images" tick under Not on your list hides them
+function showImages(on) {
+  document.body.classList.toggle("hide-images", !on);
+  try { localStorage.setItem("cms.images", on ? "1" : "0"); } catch (err) { /* not kept */ }
+}
+try { showImages(localStorage.getItem("cms.images") !== "0"); } catch (err) { showImages(true); }
+
+function imagesBlock(e) {
+  const pictures = (e.files || []).filter((f) => f.kind === "picture" && /\.(png|jpe?g)$/i.test(f.file_name));
+  if (!pictures.length) return "";
+  const view = el("div", { class: "picture-view" });
+  const pick = el("select", { title: "Pick a picture saved from this email to see it here" },
+    el("option", { value: "" }, `Pictures (${pictures.length}): pick one...`),
+    pictures.map((f, i) => el("option", { value: String(i) }, f.file_name)));
+  pick.addEventListener("change", () => {
+    const f = pictures[Number(pick.value)];
+    view.replaceChildren(pick.value === "" || !f ? "" : el("a", { href: "/attachment/" + f.id, target: "_blank", rel: "noopener",
+      title: f.file_name + " (click: full size)" }, el("img", { src: "/attachment/" + f.id, alt: f.file_name })));
+  });
+  return el("div", { class: "mail-images" }, pick, view);
+}
+
 function translationBlock(e) {
   const original = el("div", { class: "body" }, e.body || "");
   const holder = el("div", { class: "translated" });
@@ -822,6 +877,7 @@ async function togglePreview(row, id) {
         line("Cc", e.cc_recipients), line("Sent", short(e.sent_on)), line("Folder", e.folder),
         line("Attached", e.attachment_names)),
       e.files.length ? el("div", {}, "Saved files:", e.files.map((f) => el("div", { class: "saved-file" }, f.saved_path))) : "",
+      imagesBlock(e),
       translationBlock(e));
   } catch (err) { cell.replaceChildren(notLoaded(err)); }
 }
@@ -1170,6 +1226,9 @@ function partyRow(p) {
   const cancel = el("button", { type: "button", hidden: !!p.id }, "Cancel");
   const remove = p.id ? el("button", { type: "button" }, "Remove") : null;
   save.addEventListener("click", async () => {
+    const spin = newSpinner("Saving...");
+    save.replaceWith(spin);
+    spinner(spin, true);
     try {
       await api("/api/parties", { id: p.id, name: name.value, kind: kind.value, notes: notes.value,
         matches: matches.value.split(/[\n,;]+/),
@@ -1178,6 +1237,8 @@ function partyRow(p) {
       if (!p.id) row.remove();
       loadParties(); loadDomains(); loadInfo();
     } catch (err) { showError(err); }
+    spinner(spin, false);
+    spin.replaceWith(save);                         // the button is back once it is saved (or did not save)
   });
   cancel.addEventListener("click", () => { if (p.id) row.replaceWith(partyRow(p)); else row.remove(); });
   if (remove) remove.addEventListener("click", async () => {
@@ -1218,10 +1279,12 @@ async function loadParties() {
   const fresh = [...body.querySelectorAll('tr.dirty[data-id=""]')];
   body.replaceChildren(...parties.map((p) => dirty.get(String(p.id)) || partyRow(p)), ...fresh);
   $("#p-none").hidden = !!body.children.length;
+  $("#p-n").textContent = String(parties.length);
   $("#d-names").replaceChildren(...parties.map((p) => el("option", { value: p.name })));
 }
 $("#p-add").addEventListener("click", () => {
   const row = partyRow({});
+  $("#p-fold").open = true;
   $("#p-rows").append(row);
   $("#p-none").hidden = true;
   row.querySelector("input").focus();

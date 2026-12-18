@@ -13,6 +13,7 @@
 </script>
 </head>
 <body>
+<div class="top">
 <header>
   <h1>CRM Massarius <span id="version" class="version"></span></h1>
   <button id="info-btn" class="info-icon" type="button" aria-expanded="false" aria-controls="info-pop" title="About">i</button>
@@ -32,6 +33,7 @@
     <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path fill="currentColor" d="M19.43 12.98c.04-.32.07-.64.07-.98s-.03-.66-.07-.98l2.11-1.65a.5.5 0 0 0 .12-.64l-2-3.46a.5.5 0 0 0-.61-.22l-2.49 1a7.3 7.3 0 0 0-1.69-.98l-.38-2.65A.49.49 0 0 0 14 2h-4a.49.49 0 0 0-.49.42l-.38 2.65c-.61.25-1.17.59-1.69.98l-2.49-1a.5.5 0 0 0-.61.22l-2 3.46a.49.49 0 0 0 .12.64l2.11 1.65c-.04.32-.07.65-.07.98s.03.66.07.98l-2.11 1.65a.5.5 0 0 0-.12.64l2 3.46c.12.22.39.3.61.22l2.49-1c.52.4 1.08.73 1.69.98l.38 2.65c.03.24.24.42.49.42h4c.25 0 .46-.18.49-.42l.38-2.65c.61-.25 1.17-.59 1.69-.98l2.49 1c.23.09.49 0 .61-.22l2-3.46a.5.5 0 0 0-.12-.64l-2.11-1.65zM12 15.5A3.5 3.5 0 1 1 12 8.5a3.5 3.5 0 0 1 0 7z"/></svg>
   </button>
 </nav>
+</div>
 
 <main>
   <div id="stale" class="warn" hidden>The server is running older code than this page, so parts of it will not work.
@@ -45,8 +47,9 @@
     <details id="systemmail" class="grp alt" hidden>
       <summary>Teams / Azure / ticket emails to assign <span id="m-n" class="n"></span></summary>
       <p class="muted">These come from the system, not from the company they are about. One that names exactly one company
-        (in the subject or the text) is put on its list by itself. These name none, or more than one: say whose they are.
-        Only the email is assigned - no address is added to the company.</p>
+        (in the subject or the text) is put on its list by itself. The others wait here: say whose they are.
+        <b>Assign</b> adds the company to the email (it can have several); <b>None of them</b> takes every company off
+        and ignores the email. Only the email is assigned - no address is added to the company.</p>
       <div id="m-box"></div>
     </details>
     <details id="unclassed" class="grp alt">
@@ -65,8 +68,8 @@
   <section id="tab-todo" class="tab" hidden>
     <div class="todo-find">
       <label>Emails of the last <input id="t-days" type="number" min="1" max="365" value="7"> days</label>
-      <button id="t-find" class="primary" type="button">Look for to-dos</button>
-      <button id="t-stop" type="button" hidden>Stop</button>
+      <button id="t-find" class="btn3d btn-lblue btn-large" type="button">Look for to-dos</button>
+      <button id="t-stop" class="stop" type="button" hidden>Stop</button>
       <span id="t-spinner" class="rainbow-spinner" hidden title="Asking AnythingLLM..."><span class="spin-ring"><i></i><i></i><i></i><i></i><i></i><i></i><i></i></span></span>
       <span id="t-state" class="muted"></span>
     </div>
@@ -129,8 +132,8 @@
         <div class="scan-controls">
           <label>Days back <input id="s-days" type="number" min="1" max="365" value="1"> <span id="s-daysmax" class="muted">up to 365</span></label>
           <div class="buttons">
-            <button id="s-run" class="primary">Scan now</button>
-            <button id="s-map" type="button" title="Works out again, from the emails already held, which company each one belongs to (nothing is read from Outlook)">Re-check the mapping</button>
+            <button id="s-run" class="btn3d btn-blue btn-large">Scan now</button>
+            <button id="s-map" type="button" class="btn3d btn-green btn-large" title="Works out again, from the emails already held, which company each one belongs to (nothing is read from Outlook)">Re-check the mapping</button>
             <button id="s-info" class="info-icon" type="button" aria-expanded="false" title="About scanning and translating">i</button>
             <button id="s-stop" class="stop" type="button" hidden>Stop</button>
           </div>
@@ -138,7 +141,7 @@
             addresses; the new ones that look like requests then get to-do suggestions from AnythingLLM on this PC.
             <b>Stop</b> ends the scan after the email it is on and keeps what has been read.</p>
           <div class="english-row">
-            <button id="x-run" type="button" title="Translate every held email that is not English, in the background">Translate to English</button>
+            <button id="x-run" type="button" class="btn3d btn-purple btn-large" title="Translate every held email that is not English, in the background">Translate to English</button>
             <button id="x-stop" class="stop" type="button" hidden>Stop</button>
             <span id="x-spinner" class="rainbow-spinner" hidden title="Translating..."><span class="spin-ring"><i></i><i></i><i></i><i></i><i></i><i></i><i></i></span></span>
             <span id="x-state" class="muted"></span>
@@ -149,7 +152,8 @@
               <b>Stop</b> also ends the translating. <b>Translate to English</b> does every held email that still waits, in
               the background, while you carry on.</p>
             <p><b>The model that translates</b> is the first of these that is downloaded: a Gemma 4B, else a Qwen 4B,
-              else a Qwen 8B. Now: <b id="s-model">...</b></p>
+              else a Qwen 8B. Now: <b id="s-model">...</b> It is loaded with every layer on the graphics card and works on
+              two emails at a time (settings <b>lemonadeArgs</b> and <b>translateParallel</b>).</p>
             <p>Other models can be downloaded and installed in AnythingLLM (Settings &gt; AI Providers &gt; LLM). A
               downloaded one is picked up by itself; AnythingLLM's own chosen model can stay as it is.</p>
             <p class="muted">A smaller model is faster on this PC: its graphics card has 4 GB. To-dos, problems and the
@@ -185,10 +189,14 @@
         domains, or is one of its addresses. One per line, e.g. <b>mobkoi.com</b> or <b>someone@gmail.com</b>.</p>
       <button id="p-add" class="add-tag">Add one</button>
     </div>
-    <table class="list tags-table parties-table">
-      <thead><tr><th>Name</th><th>Type</th><th>Domains / addresses</th><th>Notes</th><th>Billing publisher</th><th>Emails</th><th></th></tr></thead>
-      <tbody id="p-rows"></tbody>
-    </table>
+    <details id="p-fold" class="grp" open><summary>Mapped <span id="p-n" class="count"></span></summary>
+      <div class="box600">
+        <table class="list tags-table parties-table">
+          <thead><tr><th>Name</th><th>Type</th><th>Domains / addresses</th><th>Notes</th><th>Billing publisher</th><th>Emails</th><th></th></tr></thead>
+          <tbody id="p-rows"></tbody>
+        </table>
+      </div>
+    </details>
     <p id="p-none" class="muted" hidden>Nothing on the list yet: add from the domains below.</p>
 
     <div class="domains-head">
@@ -198,10 +206,12 @@
     <p class="muted">The busiest first. Give a name and <b>Add</b>: an existing name adds the domain to that one.
       <b>Ignore</b> hides a domain, and later scans save no attachments from it.</p>
     <datalist id="d-names"></datalist>
-    <table class="list domains-table">
-      <thead><tr><th>Domain</th><th>Emails</th><th>Sent by them</th><th>Latest</th><th>Add to the list as</th><th></th></tr></thead>
-      <tbody id="d-rows"></tbody>
-    </table>
+    <div class="box600 domains-box">
+      <table class="list domains-table">
+        <thead><tr><th>Domain</th><th>Emails</th><th>Sent by them</th><th>Latest</th><th>Add to the list as</th><th></th></tr></thead>
+        <tbody id="d-rows"></tbody>
+      </table>
+    </div>
     <details class="ignored"><summary>Ignored domains <span id="d-ignored-n" class="count"></span></summary>
       <div id="d-ignored"></div>
     </details>
@@ -216,6 +226,7 @@
     </div>
   </section>
 </main>
+<button id="to-top" class="to-top" type="button" hidden title="Back to the top" aria-label="Back to the top">&#8593;</button>
 <div id="toast" class="toast" role="alert" hidden>
   <button id="toast-x" type="button" title="Close" aria-label="Close">&times;</button>
   <div id="toast-list"></div>

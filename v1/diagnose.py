@@ -88,8 +88,20 @@ def explain(err):
         summary = f"A file was not found: {getattr(err, 'filename', '') or text}"
         fix = "If it is a credentials file, put it in C:\\dev\\credentials or the repo's credentials folder."
     elif "urlopen" in low or name in ("URLError", "ConnectionRefusedError", "TimeoutError", "HTTPError"):
-        summary = f"AnythingLLM did not answer ({name})"
-        fix = "Open AnythingLLM and check its API key (Settings > Developer API); the scan tags by rules meanwhile."
+        status = getattr(err, "code", None)
+        if status in (401, 403):
+            summary = f"AnythingLLM refused the API key (error {status})"
+            fix = "Make a new key in AnythingLLM (Settings > Developer API) and put it in anythingllm.json in the credentials folder."
+        elif isinstance(err, TimeoutError) or "timed out" in low:
+            summary = "AnythingLLM took too long to answer (the key is fine: it was reached)"
+            fix = ("Its model is probably thinking for minutes or busy with something else. Use a model that does not think "
+                   "(Qwen3 8B) for AnythingLLM, or wait until it is idle; the scan tags by rules meanwhile.")
+        elif isinstance(err, ConnectionRefusedError) or "refused" in low or "unreachable" in low:
+            summary = "AnythingLLM is not running (nothing answered on its address)"
+            fix = "Open AnythingLLM, then try again; the scan tags by rules meanwhile."
+        else:
+            summary = f"AnythingLLM did not answer properly ({name}{': ' + str(status) if status else ''})"
+            fix = "Open AnythingLLM and see that it is running; the scan tags by rules meanwhile."
 
     details = "".join(traceback.format_exception(type(err), err, err.__traceback__)).strip()
     return {"summary": summary, "fix": fix, "details": details}

@@ -6,6 +6,12 @@
   /* menu buttons: light purple, a slightly lighter band at an angle, then back */
   --tab-base: #d9c8f3; --tab-light: #efe6fc; --tab-sunk: #c9b3ec; --tab-sunk-light: #dccdf6;
   --tab-text: #3b2a5c; --tab-edge: #ad95d6;
+  /* coloured buttons: every one has the lean, band and edge of the menu; only these four-colour sets differ (base, band,
+     edge, text). A button gets one with btn3d plus btn-purple / btn-blue / btn-lblue / btn-green / btn-red. */
+  --blue-base: #1d4f91; --blue-light: #3a76c4; --blue-edge: #143a6b; --blue-text: #ffffff;
+  --lblue-base: #bfdcf5; --lblue-light: #e3f1fc; --lblue-edge: #7fb2dd; --lblue-text: #0f3b63;
+  --green-base: #bfe8c9; --green-light: #e3f7e8; --green-edge: #6fb987; --green-text: #14532d;
+  --red-base: #f6c9c4; --red-light: #fde8e5; --red-edge: #d98880; --red-text: #7a1a12;
   --tab-angle: 105deg;    /* the band leans at 75 degrees from the x axis (CSS counts from straight up) */
   --tab-band: 24px;       /* where the lighter band is, measured in from the left */
   /* every other colour has a name too, so web/dark.css only has to swap these */
@@ -71,7 +77,6 @@ main { padding: 16px 20px; }
 
 button { font: inherit; padding: 5px 12px; border: 1px solid var(--line); border-radius: 6px; background: var(--panel); cursor: pointer; }
 button:hover { border-color: var(--accent); }
-button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
 button:disabled { opacity: .5; cursor: default; }
 input, select, textarea { font: inherit; padding: 5px 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--panel); color: var(--text); }
 
@@ -147,7 +152,7 @@ table.list { width: 100%; border-collapse: collapse; background: var(--panel); b
 fieldset { border: 1px solid var(--line); border-radius: 6px; }
 fieldset label { display: block; margin: 2px 0; }
 .buttons { display: flex; gap: 8px; }
-.buttons button.stop { margin-left: auto; color: var(--error); border-color: var(--error); font-weight: 600; }
+.buttons button.stop { margin-left: auto; }
 .logbox { margin-top: 16px; }
 .logbox > summary { cursor: pointer; font-weight: 600; font-size: 15px; margin-bottom: 8px; display: flex; align-items: center; gap: 10px; list-style: none; }
 .logbox > summary::-webkit-details-marker { display: none; }
@@ -344,8 +349,7 @@ a.open:active { transform: translateY(1px); }
 
 /* to-dos: the shrug is for mine, the money for finance / billing (green, with notes floating down while you point at it) */
 button.shrug, button.money { font-size: 18px; line-height: 1; padding: 3px 10px; }
-button.money { position: relative; overflow: hidden; color: #14532d; border-color: #2e9d5b;
-  background: linear-gradient(#d9f7e4, #8fe0ad); }
+button.money { position: relative; overflow: hidden; }
 .bills { position: absolute; inset: 0; pointer-events: none; }
 .bills i { position: absolute; top: -14px; font: 700 11px/1 system-ui, sans-serif; color: #15803d; opacity: 0; }
 .bills i:nth-child(1) { left: 14%; } .bills i:nth-child(2) { left: 46%; } .bills i:nth-child(3) { left: 74%; }
@@ -446,6 +450,25 @@ tr.finance > td:first-child { box-shadow: inset 3px 0 0 #2e9d5b; }
   color: var(--toast-text); font-size: 18px; line-height: 1.2; }
 
 .sub[hidden] { display: none; }
+
+/* the title and the menu stay at the top; the rest scrolls under them */
+html { scroll-padding-top: 112px; }
+.top { position: sticky; top: 0; z-index: 25; }
+.to-top { position: fixed; right: 18px; bottom: 18px; z-index: 28; width: 44px; height: 44px; padding: 0; border-radius: 50%;
+  border: 1px solid var(--tab-edge); background: var(--panel); color: var(--tab-text); font-size: 22px; line-height: 1;
+  box-shadow: 0 6px 16px rgba(0,0,0,.3); }
+.to-top:hover { filter: brightness(1.06); border-color: var(--tab-edge); }
+.to-top[hidden] { display: none; }
+
+/* cog > SSPs & clients: long lists scroll inside their own box, the column names stay */
+.box600 { max-height: 600px; overflow: auto; }
+.box600 th { position: sticky; top: 0; z-index: 1; }
+.domains-box { max-width: 1000px; }
+
+/* Teams / Azure emails: what to show, who is on each */
+.sys-filters { display: inline-flex; flex-wrap: wrap; gap: 18px; margin-left: 96px; align-items: center; }
+.count-chip.assigned { background: var(--selected); border: 1px solid var(--accent); }
+tr.ignored-row td { opacity: .65; }
 #tab-reports .fold { margin-top: 18px; }
 #tab-reports .fold > summary { font-size: 15px; }
 .tall { max-height: 500px; overflow: auto; }
@@ -469,18 +492,33 @@ details.original { margin: 6px 0; }
 details.original > summary { cursor: pointer; color: var(--muted); font-size: 12px; }
 button.small { font-size: 11px; padding: 1px 7px; margin-left: 4px; }
 
-/* Scan page: Scan in a darker blue, "Re-check the mapping" next to it in a light green - the same lean and band as the menu */
-button#s-run, button#s-map {
-  --b-base: #1d4f91; --b-light: #3a76c4; --b-edge: #143a6b; --b-text: #fff;
-  min-width: 96px; padding: 7px 18px; border-radius: 7px; cursor: pointer; font-weight: 600;
+/* coloured buttons (see the colour sets at the top): the same lean, band and edge as the menu, in the colour's own shades */
+button.btn3d, button.primary, button.stop, button.money {
+  --b-base: var(--tab-base); --b-light: var(--tab-light); --b-edge: var(--tab-edge); --b-text: var(--tab-text);
+  padding: 4px 16px; border-radius: 7px; cursor: pointer; font-weight: 600;
   color: var(--b-text); border: 1px solid var(--b-edge);
   background: linear-gradient(var(--tab-angle), var(--b-base) 0, var(--b-light) var(--tab-band), var(--b-base) calc(var(--tab-band) * 2), var(--b-base) 100%);
-  box-shadow: inset 1px 1px 0 rgba(255,255,255,.35), inset -1px -1px 0 rgba(0,0,0,.25), 0 2px 3px rgba(0,0,0,.25);
+  box-shadow: inset 1px 1px 0 rgba(255,255,255,.45), inset -1px -1px 0 rgba(0,0,0,.2), 0 2px 3px rgba(0,0,0,.25);
+  transition: box-shadow .1s ease, transform .1s ease, filter .1s ease;
 }
-button#s-map { --b-base: #bfe8c9; --b-light: #e3f7e8; --b-edge: #6fb987; --b-text: #14532d; }
-button#s-run:hover:not(:disabled), button#s-map:hover:not(:disabled) { filter: brightness(1.06); }
-button#s-run:active:not(:disabled), button#s-map:active:not(:disabled) { transform: translateY(1px); }
-button#s-run:disabled, button#s-map:disabled { opacity: .55; cursor: default; }
+button.btn-purple { --b-base: var(--tab-base); --b-light: var(--tab-light); --b-edge: var(--tab-edge); --b-text: var(--tab-text); }
+button.btn-blue, button.primary { --b-base: var(--blue-base); --b-light: var(--blue-light); --b-edge: var(--blue-edge); --b-text: var(--blue-text); }
+button.btn-lblue { --b-base: var(--lblue-base); --b-light: var(--lblue-light); --b-edge: var(--lblue-edge); --b-text: var(--lblue-text); }
+button.btn-green, button.money { --b-base: var(--green-base); --b-light: var(--green-light); --b-edge: var(--green-edge); --b-text: var(--green-text); }
+button.btn-red, button.stop { --b-base: var(--red-base); --b-light: var(--red-light); --b-edge: var(--red-edge); --b-text: var(--red-text); }
+button.btn-large { min-width: 96px; padding: 7px 18px; }
+button.shrug.btn3d, button.money { padding: 3px 10px; }
+button.btn3d:hover:not(:disabled), button.primary:hover:not(:disabled), button.stop:hover:not(:disabled), button.money:hover:not(:disabled) { filter: brightness(1.06); border-color: var(--b-edge); }
+button.btn3d:active:not(:disabled), button.primary:active:not(:disabled), button.stop:active:not(:disabled), button.money:active:not(:disabled) { transform: translateY(1px); }
+button.btn3d:disabled, button.primary:disabled, button.stop:disabled { opacity: .55; cursor: default; }
+
+/* pictures saved from an email, in its preview; the tick next to Apply hides them */
+.images-toggle { margin-left: 70px; white-space: nowrap; }
+.mail-images { margin: 8px 0; }
+.mail-images select { max-width: 100%; }
+.mail-images .picture-view { margin-top: 6px; }
+.mail-images img { display: block; max-width: 100%; max-height: 360px; border: 1px solid var(--line); border-radius: 4px; background: #fff; }
+body.hide-images .mail-images { display: none; }
 .mapping-result { font-size: 12px; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 8px 12px; }
 .mapping-result ul { margin: 4px 0 0; padding-left: 18px; max-height: 160px; overflow: auto; }
 
@@ -505,8 +543,5 @@ button#s-run:disabled, button#s-map:disabled { opacity: .55; cursor: default; }
 
 /* "Translate to English" on the Scan tab: light purple like the menu */
 .english-row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; font-size: 12px; }
-button#x-run { min-width: 96px; padding: 7px 18px; border-radius: 7px; cursor: pointer; font-weight: 600; color: var(--tab-text);
-  border: 1px solid var(--tab-edge);
-  background: linear-gradient(var(--tab-angle), var(--tab-base) 0, var(--tab-light) var(--tab-band), var(--tab-base) calc(var(--tab-band) * 2), var(--tab-base) 100%); }
-button#x-run:disabled { opacity: .55; cursor: default; }
+
 #ask-search { margin-top: 10px; }
